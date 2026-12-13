@@ -33,6 +33,34 @@ const MAX_HISTORY: usize = 1000;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 const SYSTEM_COLOR: u32 = 0xA0AAC6;
+/// The red a system line the user must act on is written in. One colour for
+/// both themes, because the markup a row is rendered with is baked when the
+/// row is built: it has to stay legible on a light surface as well as a dark
+/// one.
+const ALERT_COLOR: u32 = 0xFF5449;
+
+/// What the user is told until they are in a group - on startup, on every
+/// attempt to send something, and again whenever they leave one.
+const JOIN_PROMPT: &str = "You are not in a group yet. Open the Groups tab to \
+    create one or paste an invite code - nothing can be sent until you do.";
+
+/// What a chat line is, which decides how it is drawn and whether its text
+/// counts as somebody talking (a line the app wrote itself mentions nobody).
+#[derive(Clone, Copy, PartialEq)]
+enum RowKind {
+    /// Somebody's message - ours or a peer's.
+    Message,
+    /// A line the app wrote itself.
+    System,
+    /// A system line the user has to act on.
+    Alert,
+}
+
+impl RowKind {
+    fn is_system(self) -> bool {
+        !matches!(self, Self::Message)
+    }
+}
 
 thread_local! {
     /// Populated once in `main`, read back by the network-event notifier
@@ -126,10 +154,30 @@ impl AppState {
     }
 
     fn push_system(&mut self, text: impl Into<String>) {
-        self.push_row("System", SYSTEM_COLOR, &text.into(), true);
+        self.push_row("System", SYSTEM_COLOR, &text.into(), RowKind::System);
     }
 
-    fn push_row(&mut self, author: &str, nick_color: u32, text: &str, is_system: bool) {
+    /// A system line the user must not scroll past: same place in the chat,
+    /// written in red and tinted like a ping.
+    fn push_alert(&mut self, text: impl Into<String>) {
+        self.push_row("System", ALERT_COLOR, &text.into(), RowKind::Alert);
+    }
+
+    /// Whether the user is in a group at all. Everything that talks to the
+    /// room - sending, inviting - hangs off this.
+    fn has_room(&self) -> bool {
+        !self.ui.get_room().trim().is_empty()
+    }
+
+    /// Says what has to happen before anything can be sent. Repeated on
+    /// every attempt rather than said once: the line it answers was typed
+    /// just now, and the earlier copy has long scrolled away.
+    fn demand_group(&mut self) {
+        self.push_alert(JOIN_PROMPT);
+    }
+
+    fn push_row(&mut self, author: &str, nick_color: u32, text: &str, kind: RowKind) {
+        let is_system = kind.is_system();
         // A line longer than anyone is allowed to type is not shown at all.
         // The limit is refused at the message box on the way out, so this
         // only ever catches a peer who worked around it on their side.
@@ -156,6 +204,7 @@ impl AppState {
             body: line.body,
             font_size: if line.is_small { base_size * 0.8 } else { base_size },
             is_system,
+            is_alert: kind == RowKind::Alert,
             author: author.into(),
             text: body_text.into(),
             quote: quote.unwrap_or_default().into(),
@@ -323,7 +372,7 @@ impl AppState {
                     self.set_peers(peers);
                 }
                 NetEvent::MessageReceived { author, text, visual, .. } => {
-                    self.push_row(&author, visual.nick_color, &text, false);
+                    self.push_row(&author, visual.nick_color, &text, RowKind::Message);
                 }
                 NetEvent::RoomSwitched { room, invite_ticket } => {
                     self.ui.set_room(room.clone().into());
@@ -334,7 +383,15 @@ impl AppState {
                         self.save_config();
                     }
                     self.rebuild_groups_model();
-                    self.push_system(format!("Switched to room '{room}'"));
+                    self.push_system(format!("Joined the group '{room}'."));
+                }
+                NetEvent::RoomLeft { room } => {
+                    self.ui.set_room("".into());
+                    self.ui.set_invite_ticket("".into());
+                    self.clear_peers();
+                    self.rebuild_groups_model();
+                    self.push_system(format!("You left the group '{room}'."));
+                    self.demand_group();
                 }
                 NetEvent::SystemMessage(msg) => {
                     self.push_system(msg);
@@ -348,6 +405,40 @@ impl AppState {
             return;
         }
         let _ = self.cmd_tx.send(NetCommand::SwitchRoom { room, profile: self.profile() });
+    }
+
+    /// Leaves the group the user is in, back to being in none. The UI follows
+    /// the network's `RoomLeft`, so the goodbye is on the wire before the
+    /// window says the room is gone.
+    fn leave_current_room(&mut self) {
+        if !self.has_room() {
+            self.demand_group();
+            return;
+        }
+        let _ = self.cmd_tx.send(NetCommand::LeaveRoom { profile: self.profile() });
+    }
+
+    /// Drops a group from this client's own list, leaving it first if it is
+    /// the one being used.
+    ///
+    /// Local only: a group is just a name everyone derives the same room from
+    /// (see `net::topic_id_from_room`), so there is nothing to delete for
+    /// anybody else - and rejoining it later needs nothing but the name.
+    fn forget_group(&mut self, name: &str) {
+        let was_current = self.ui.get_room().eq_ignore_ascii_case(name);
+        let before = self.groups.len();
+        self.groups.retain(|g| !g.eq_ignore_ascii_case(name));
+        if self.groups.len() == before {
+            return;
+        }
+        self.save_config();
+        if was_current {
+            // `RoomLeft` rebuilds the list and asks for a group again.
+            self.leave_current_room();
+        } else {
+            self.rebuild_groups_model();
+        }
+        self.push_system(format!("Group '{name}' removed from your list."));
     }
 
     fn peer_id_cooldown_remaining(&self) -> Option<Duration> {
@@ -474,6 +565,15 @@ impl AppState {
             return;
         }
 
+        // Nowhere to send it. Said again on every attempt, and the line is
+        // left in the box: joining a group and pressing Enter again is all
+        // it takes to send what was typed.
+        if !self.has_room() {
+            self.demand_group();
+            self.ui.invoke_chat_pin_bottom();
+            return;
+        }
+
         // The typing limit. Refused rather than quietly cut short, and said
         // out loud only here: nothing goes out, so nobody else sees a word of
         // it. The counter beside the box has been showing this number all
@@ -511,7 +611,7 @@ impl AppState {
 
         let author = self.effective_nickname();
         let nick_color = color_to_u32(self.ui.get_nick_color());
-        self.push_row(&author, nick_color, &text, false);
+        self.push_row(&author, nick_color, &text, RowKind::Message);
         // Whatever the user was reading, their own line is what they want to
         // see now.
         self.ui.invoke_chat_pin_bottom();
@@ -671,10 +771,10 @@ fn main() -> Result<(), slint::PlatformError> {
         nickname: ui.get_nickname().to_string(),
         nick_color: color_to_u32(ui.get_nick_color()),
     };
-    // Everyone starts in the same room, and gets there without an invite:
-    // see `net::room_rendezvous_key`.
-    let room = net::DEFAULT_ROOM.to_string();
-    ui.set_room(room.clone().into());
+    // Nobody starts in a room. The endpoint still comes up (the Peer ID has
+    // to exist, and an invite code has to be pasteable), but until the user
+    // picks a group there is nothing to subscribe to and nothing to send.
+    ui.set_room("".into());
 
     // Resolve the identity before the network starts. A first run has no key
     // yet, so one is generated from the OS CSPRNG and written back - that is
@@ -711,7 +811,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     let (cmd_tx, evt_rx, net_done) =
-        net::start_network(notify, secret_key, room.clone(), initial_profile);
+        net::start_network(notify, secret_key, None, initial_profile);
 
     let messages: Rc<VecModel<MessageRow>> = Rc::new(VecModel::default());
     let peers_model: Rc<VecModel<PeerRow>> = Rc::new(VecModel::default());
@@ -741,9 +841,18 @@ fn main() -> Result<(), slint::PlatformError> {
     // The bind runs on a background thread, wherever it comes from.
     let binds = keybind::Binds::new(raise_from_any_thread(ui.as_weak(), focus.clone()));
     let focus_for_ipc = focus.clone();
-    // Rooms the user had open last time, with the default room first.
-    let mut groups = vec![room];
+    // Groups the user had in their list last time. None of them is joined
+    // yet: the chat stays shut until one is picked.
+    //
+    // "Global" is dropped on the way in: every older config has it, because
+    // that build put everyone in a room of that name and then wrote the list
+    // back out - it is not a group anybody chose, and there is no shared room
+    // any more. A group the user created under that name can be added again.
+    let mut groups: Vec<String> = Vec::new();
     for saved in &cfg.groups {
+        if saved.trim().eq_ignore_ascii_case("Global") {
+            continue;
+        }
         if !groups.iter().any(|g| g.eq_ignore_ascii_case(saved)) {
             groups.push(saved.clone());
         }
@@ -782,6 +891,10 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(note) = bind_note {
         state.borrow_mut().push_system(note);
     }
+
+    // The first thing the user sees, before the network has even bound: the
+    // app does nothing until they are in a group.
+    state.borrow_mut().demand_group();
 
     if cfg.always_on_top {
         reassert_always_on_top(ui.as_weak());
@@ -851,8 +964,20 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let state = state.clone();
+        ui.on_leave_group(move || state.borrow_mut().leave_current_room());
+    }
+    {
+        let state = state.clone();
+        ui.on_delete_group(move |name| state.borrow_mut().forget_group(name.as_str()));
+    }
+    {
+        let state = state.clone();
         ui.on_copy_invite(move || {
             let mut state = state.borrow_mut();
+            if !state.has_room() {
+                state.demand_group();
+                return;
+            }
             // The code is a pure function of the room name, so derive it
             // here. Reading the property right after asking the network task
             // to refresh it returned the previous room's code (or, on the

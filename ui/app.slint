@@ -38,7 +38,9 @@ export component AppWindow inherits Window {
     in-out property <bool> x11-overlay-mode: true;
     in-out property <bool> dark-theme: true;
 
-    in-out property <string> room: "Global";
+    // Empty until the user joins a group, which they have to do before
+    // anything can be sent (see AppState::demand_group in Rust).
+    in-out property <string> room: "";
     in-out property <int> participant-count: 1;
     in-out property <[MessageRow]> messages: [];
     in-out property <[PeerRow]> peers: [];
@@ -73,6 +75,8 @@ export component AppWindow inherits Window {
     callback toggle-ooc();
     callback add-group();
     callback join-group(name: string);
+    callback leave-group();
+    callback delete-group(name: string);
     callback copy-invite();
     callback connect-target();
     callback nickname-edited(text: string);
@@ -260,8 +264,11 @@ export component AppWindow inherits Window {
                 connect-input <=> root.connect-input;
                 you-label: root.you-label;
                 peers: root.peers;
+                room: root.room;
                 add-group => { root.add-group(); }
                 join-group(name) => { root.join-group(name); }
+                leave-group => { root.leave-group(); }
+                delete-group(name) => { root.delete-group(name); }
                 copy-invite => { root.copy-invite(); }
                 connect => { root.connect-target(); }
             }

@@ -152,7 +152,7 @@ mod tests {
     fn a_round_trip_preserves_the_identity_key() {
         let mut cfg = Config::default();
         cfg.identity_key = "ab".repeat(32);
-        cfg.groups = vec!["Global".into(), "Dev".into()];
+        cfg.groups = vec!["Dev".into(), "Movie night".into()];
         let text = toml::to_string_pretty(&cfg).expect("serialize");
         let back: Config = toml::from_str(&text).expect("deserialize");
         assert_eq!(back.identity_key, cfg.identity_key);

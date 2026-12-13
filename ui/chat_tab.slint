@@ -23,8 +23,11 @@ component ChatRow inherits Rectangle {
     width: root.available-width;
     height: root.quote-height + body.height + 2 * Metrics.gap-xs;
     // A line that pings the user is tinted, so it is not lost in a wall of
-    // text that scrolled past while they were looking elsewhere.
-    background: root.msg.mentions-me ? AppPalette.ping.with-alpha(0.14) : transparent;
+    // text that scrolled past while they were looking elsewhere - and so is
+    // one the app needs an answer to.
+    background: root.msg.is-alert
+        ? AppPalette.danger.with-alpha(0.16)
+        : (root.msg.mentions-me ? AppPalette.ping.with-alpha(0.14) : transparent);
     border-radius: Metrics.radius-sm;
 
     // Right-click anywhere on the line. Selecting the text with the mouse
@@ -133,6 +136,8 @@ export component ChatTab inherits VerticalLayout {
     callback mention-picked(index: int);
     callback mention-cancelled();
 
+    // Empty means "in no group at all", which is where every client starts.
+    property <bool> in-group: root.room != "";
     property <bool> mention-open: root.mention-candidates.length > 0;
     // Over the limit: the counter says so, and a send would be refused.
     property <bool> over-limit: root.message-chars > root.message-char-limit;
@@ -242,8 +247,12 @@ export component ChatTab inherits VerticalLayout {
             alignment: start;
             Text {
                 width: list.visible-width - 2 * Metrics.gap-sm;
-                text: "Room: " + root.room + "  ·  Participants: " + root.participant-count;
-                color: Palette.foreground.with-alpha(0.65);
+                text: root.in-group
+                    ? "Group: " + root.room + "  ·  Participants: " + root.participant-count
+                    : "No group yet";
+                color: root.in-group
+                    ? Palette.foreground.with-alpha(0.65)
+                    : AppPalette.danger;
                 font-size: 11px;
                 wrap: word-wrap;
             }
@@ -327,6 +336,25 @@ export component ChatTab inherits VerticalLayout {
         }
     }
 
+    // Standing reminder while there is nowhere to send anything, right above
+    // the box the user is about to type into. The red system line in the chat
+    // says the same thing on every attempt; this one says it beforehand.
+    if !root.in-group: Rectangle {
+        height: 24px;
+        background: AppPalette.danger.with-alpha(0.16);
+
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "Join a group in the Groups tab to start chatting";
+            color: AppPalette.danger;
+            font-size: 11px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
     if root.reply-author != "": Rectangle {
         height: 26px;
         background: Palette.alternate-background.with-alpha(0.7);
@@ -389,7 +417,9 @@ export component ChatTab inherits VerticalLayout {
 
         input := LineEdit {
             horizontal-stretch: 1;
-            placeholder-text: "Click here to start typing";
+            placeholder-text: root.in-group
+                ? "Click here to start typing"
+                : "Join a group first";
             text <=> root.message-input;
             accepted => { root.send-message(); }
             edited(text) => { root.input-edited(text); }

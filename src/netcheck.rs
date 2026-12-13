@@ -224,7 +224,7 @@ mod room {
                 let (tx, rx, done) = net::start_network(
                     noop,
                     net::random_secret_key(),
-                    room.to_string(),
+                    Some(room.to_string()),
                     profile,
                 );
                 Client {
@@ -589,92 +589,8 @@ fn a_newcomer_joins_a_settled_room_quickly() {
 }
 
 
-/// What the *live* `Global` room's rendezvous record says right now, and
-/// whether the node ids in it can still be reached.
-///
-/// Global is the room every client lands in without doing anything, and its
-/// record sits under one well-known key that every build of this app - and
-/// anyone who knows the room name - writes to. That makes it the one room
-/// where a broken record is both likely and permanent, so when "Global does
-/// not work but my own room does", this is the first thing to look at.
-///
-/// Read-only: it resolves the record and opens a gossip connection to each id
-/// it names, which is exactly what a client does on joining.
-#[test]
-#[ignore = "needs internet access; inspects the live Global room"]
-fn the_global_room_record_as_it_stands() {
-    use futures_lite::StreamExt;
-    use iroh::discovery::pkarr::PkarrResolver;
-    use iroh::discovery::Discovery;
-
-    use crate::net::{rendezvous_node_id, short_id, DEFAULT_ROOM};
-
-    const GOSSIP_ALPN: &[u8] = b"/iroh-gossip/0";
-
-    let rt = tokio::runtime::Runtime::new().expect("runtime");
-    rt.block_on(async {
-        let endpoint = bind().await.expect("bind");
-        let room_id = rendezvous_node_id(DEFAULT_ROOM);
-        println!("room '{DEFAULT_ROOM}' record lives under {}", short_id(&room_id.to_string()));
-
-        let resolver = PkarrResolver::n0_dns();
-        let mut stream = resolver
-            .resolve(endpoint.clone(), room_id)
-            .expect("resolver should accept the lookup");
-        let data = match stream.next().await {
-            Some(Ok(item)) => item.user_data(),
-            Some(Err(err)) => {
-                println!("no record: {err:#}");
-                println!("=> nobody is advertising Global at the moment");
-                return;
-            }
-            None => {
-                println!("=> the lookup returned nothing at all");
-                return;
-            }
-        };
-        let Some(data) = data else {
-            println!("=> the record exists but carries no peer list");
-            return;
-        };
-        println!("record: {data}");
-
-        let ids: Vec<iroh::PublicKey> = data
-            .as_ref()
-            .split(',')
-            .filter_map(|part| part.trim().parse().ok())
-            .collect();
-        println!("{} node id(s) named", ids.len());
-
-        let mut reachable = 0;
-        for id in &ids {
-            let start = Instant::now();
-            match tokio::time::timeout(Duration::from_secs(20), endpoint.connect(*id, GOSSIP_ALPN))
-                .await
-            {
-                Ok(Ok(conn)) => {
-                    reachable += 1;
-                    println!("  {} reachable in {:?}", short_id(&id.to_string()), start.elapsed());
-                    conn.close(0u32.into(), b"netcheck");
-                }
-                Ok(Err(err)) => println!(
-                    "  {} refused after {:?}: {err:#}",
-                    short_id(&id.to_string()),
-                    start.elapsed()
-                ),
-                Err(_) => println!("  {} no answer in 20s", short_id(&id.to_string())),
-            }
-        }
-        println!(
-            "=> {reachable} of {} advertised peer(s) can be reached; \
-             a newcomer to Global has nothing else to go on",
-            ids.len()
-        );
-    });
-}
-
-/// The failure the live `Global` room was found in: its record names one node
-/// id and nothing answers there. A client that arrives must make the room
+/// The failure a shared room was once found in: its record names one node id
+/// and nothing answers there. A client that arrives must make the room
 /// reachable again rather than inheriting the dead pointer.
 ///
 /// Poisons a throwaway room's record with an id that was never bound, starts

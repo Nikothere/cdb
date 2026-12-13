@@ -8,6 +8,9 @@ export struct MessageRow {
     // the message used the "-#" small-text prefix, in which case it's 80%).
     font-size: length,
     is-system: bool,
+    // A system line the user has to act on (written in red in Rust, see
+    // ALERT_COLOR): the row is tinted so it cannot be scrolled past.
+    is-alert: bool,
     // The message as plain text, which `body` above cannot be read back as:
     // what the context menu's "Copy" puts on the clipboard, and what a reply
     // to this row quotes.

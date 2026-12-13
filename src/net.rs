@@ -30,9 +30,6 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 const TICKET_PREFIX: &str = "p2pchat:";
 
-/// The room everyone lands in without doing anything.
-pub const DEFAULT_ROOM: &str = "Global";
-
 /// Wire protocol version.
 ///
 /// Bumped from the unsigned v1 envelope: every message now carries an ed25519
@@ -247,6 +244,11 @@ pub enum NetCommand {
         room: String,
         profile: Profile,
     },
+    /// Leave the current room without joining another one, back to the
+    /// no-room state every client starts in.
+    LeaveRoom {
+        profile: Profile,
+    },
     ConnectTarget {
         target: String,
         profile: Profile,
@@ -287,6 +289,11 @@ pub enum NetEvent {
     RoomSwitched {
         room: String,
         invite_ticket: String,
+    },
+    /// The current room was left and no other joined: nothing is subscribed,
+    /// and nothing can be sent until the user joins a room again.
+    RoomLeft {
+        room: String,
     },
     SystemMessage(String),
 }
@@ -364,18 +371,28 @@ pub fn resolve_identity(seed: &str, stored_hex: &str) -> (SecretKey, Option<Stri
 // Rooms
 // ---------------------------------------------------------------------------
 
-/// The room name as shown to the user: trimmed, length-capped, never empty.
+/// The room name as shown to the user: trimmed and length-capped.
+///
+/// Empty stays empty, and means "no room at all" - there is no room a client
+/// falls back into, so a nameless one must not be invented here. Everyone
+/// starts in no room and has to join one (see [`NetCommand::LeaveRoom`] for
+/// the way back out).
 pub fn normalize_room(room: &str) -> String {
-    let trimmed = room.trim();
-    let trimmed = if trimmed.is_empty() { DEFAULT_ROOM } else { trimmed };
-    sanitize_line(trimmed, MAX_ROOM_CHARS)
+    sanitize_line(room.trim(), MAX_ROOM_CHARS)
 }
 
-/// The name a room is *matched* by. Folded to lower case so "global",
-/// "Global" and " Global " are one room instead of three silently separate
-/// ones that look identical in the UI.
+/// The name a room is *matched* by. Folded to lower case so "dev", "Dev" and
+/// " Dev " are one room instead of three silently separate ones that look
+/// identical in the UI.
 fn room_key(room: &str) -> String {
     normalize_room(room).to_lowercase()
+}
+
+/// The room to run in, as the network task takes it: `None` for "no room",
+/// which is what an empty name means everywhere in the app.
+fn room_arg(room: &str) -> Option<String> {
+    let room = normalize_room(room);
+    (!room.is_empty()).then_some(room)
 }
 
 pub fn topic_id_from_room(room: &str) -> TopicId {
@@ -436,6 +453,11 @@ impl Ticket {
         let mut ticket: Self =
             serde_json::from_slice(&bytes).context("Invalid invite ticket payload")?;
         ticket.room = normalize_room(&ticket.room);
+        // A nameless room is the one thing a ticket may not carry: "in no
+        // room" is a state of the client, not a place to be invited to.
+        if ticket.room.is_empty() {
+            bail!("Invite ticket names no room");
+        }
         // A ticket is attacker-supplied: cap what it can make us dial.
         ticket.peers.truncate(MAX_TICKET_PEERS);
         if ticket.topic != topic_id_from_room(&ticket.room) {
@@ -452,6 +474,10 @@ impl Ticket {
 /// across restarts.
 pub fn invite_ticket_for_room(room: &str) -> String {
     let room = normalize_room(room);
+    // Nobody can be invited anywhere while the user is in no room.
+    if room.is_empty() {
+        return String::new();
+    }
     let ticket = Ticket {
         v: PROTOCOL_VERSION,
         topic: topic_id_from_room(&room),
@@ -1619,10 +1645,14 @@ fn subscribe_topic(node: &ActiveNode, room: &str, bootstrap: Vec<NodeId>) -> Act
 /// Returns the command sender, the event receiver, and a channel that is
 /// closed once the network task has finished - which lets the UI wait, very
 /// briefly, for the "leaving" announcement to go out on exit.
+///
+/// `initial_room` is the room to join straight away, or `None` to come up in
+/// no room at all - which is how the app itself starts, since the user has to
+/// pick a group first.
 pub fn start_network(
     notify: Notify,
     secret_key: SecretKey,
-    initial_room: String,
+    initial_room: Option<String>,
     initial_profile: Profile,
 ) -> (
     tokio_mpsc::UnboundedSender<NetCommand>,
@@ -1816,7 +1846,7 @@ async fn network_loop(
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<NetCommand>,
     evt_tx: mpsc::Sender<NetEvent>,
     secret_key: SecretKey,
-    initial_room: String,
+    initial_room: Option<String>,
     initial_profile: Profile,
 ) {
     let mut secret_key = secret_key;
@@ -1850,12 +1880,13 @@ async fn network_loop(
     };
 
     publish_status(&evt_tx, &notify, &mut session, false, "CONNECTING...");
+    let initial_room = initial_room.as_deref().and_then(room_arg);
     start_session(
         &evt_tx,
         &notify,
         &mut session,
         secret_key.clone(),
-        &normalize_room(&initial_room),
+        initial_room.as_deref(),
     )
     .await;
 
@@ -1916,7 +1947,7 @@ async fn network_loop(
                     emit(
                         &evt_tx,
                         &notify,
-                        NetEvent::SystemMessage("Reconnecting to the room...".into()),
+                        NetEvent::SystemMessage("Reconnecting to the group...".into()),
                     );
                 }
             }
@@ -1940,7 +1971,7 @@ async fn network_loop(
                             emit(
                                 &evt_tx,
                                 &notify,
-                                NetEvent::SystemMessage(format!("{label} left the room")),
+                                NetEvent::SystemMessage(format!("{label} left the group")),
                             );
                         }
                     }
@@ -2315,32 +2346,39 @@ fn dial_room_peers(session: &mut Session, from_record: Vec<PublicKey>) {
     });
 }
 
+/// Binds the endpoint and, if there is a room to be in, subscribes to it.
+///
+/// `room` is `None` while the user is in no group: the endpoint still comes
+/// up (so the Peer ID exists and an invite code can be pasted), but nothing
+/// is subscribed, advertised or sent.
 async fn start_session(
     evt_tx: &mpsc::Sender<NetEvent>,
     notify: &Notify,
     session: &mut Session,
     secret_key: SecretKey,
-    room: &str,
+    room: Option<&str>,
 ) {
     session.reset_room_state();
     match bind_node(secret_key).await {
         Ok(node) => {
-            session.topic = Some(subscribe_topic(&node, room, Vec::new()));
-            session.rendezvous = Some(Rendezvous::new(room));
+            if let Some(room) = room {
+                session.topic = Some(subscribe_topic(&node, room, Vec::new()));
+                session.rendezvous = Some(Rendezvous::new(room));
+            }
             emit(
                 evt_tx,
                 notify,
                 NetEvent::IdentityReady {
                     node_id: node.node_id.clone(),
-                    invite_ticket: invite_ticket_for_room(room),
-                    room: room.to_string(),
+                    invite_ticket: room.map(invite_ticket_for_room).unwrap_or_default(),
+                    room: room.unwrap_or_default().to_string(),
                 },
             );
             session.node = Some(node);
             session.bound_at = Some(Instant::now());
             session.warned_no_relay = false;
             // Advertise ourselves and look for the room straight away, rather
-            // than waiting out the first bootstrap tick.
+            // than waiting out the first bootstrap tick. A no-op in no room.
             run_bootstrap(session);
             refresh_status(evt_tx, notify, session);
         }
@@ -2392,11 +2430,13 @@ async fn handle_command(
             announce(session, secret_key, Reach::Leaving).await;
             shutdown_session(session).await;
             *secret_key = key.clone();
-            start_session(evt_tx, notify, session, key, &normalize_room(&room)).await;
+            start_session(evt_tx, notify, session, key, room_arg(&room).as_deref()).await;
         }
         NetCommand::SwitchRoom { room, profile } => {
             session.profile = profile;
-            let room = normalize_room(&room);
+            // "Switch to no room" is `LeaveRoom`, so an empty name here is a
+            // bug upstream rather than a request to go roomless.
+            let Some(room) = room_arg(&room) else { return };
             if session.node.is_none() {
                 emit(evt_tx, notify, NetEvent::SystemMessage("Node is offline".into()));
                 return;
@@ -2409,6 +2449,10 @@ async fn handle_command(
                 return;
             }
             join_room(evt_tx, notify, session, secret_key, &room, Vec::new()).await;
+        }
+        NetCommand::LeaveRoom { profile } => {
+            session.profile = profile;
+            leave_room(evt_tx, notify, session, secret_key).await;
         }
         NetCommand::ConnectTarget { target, profile } => {
             session.profile = profile;
@@ -2424,7 +2468,7 @@ async fn handle_command(
                 emit(
                     evt_tx,
                     notify,
-                    NetEvent::SystemMessage("Not in a room yet - message not sent.".into()),
+                    NetEvent::SystemMessage("You are not in a group - nothing was sent.".into()),
                 );
                 return;
             };
@@ -2466,6 +2510,29 @@ async fn handle_command(
             announce(session, secret_key, Reach::Everyone).await;
         }
     }
+}
+
+/// Leaves the current room without joining another one.
+///
+/// Dropping the rendezvous stops us advertising the room we are leaving, so
+/// newcomers are not pointed at a client that is no longer listening there.
+async fn leave_room(
+    evt_tx: &mpsc::Sender<NetEvent>,
+    notify: &Notify,
+    session: &mut Session,
+    secret_key: &SecretKey,
+) {
+    let Some(room) = session.topic.as_ref().map(|t| t.room.clone()) else { return };
+    announce(session, secret_key, Reach::Leaving).await;
+    // The goodbye is only queued for the gossip actor, so let it go out
+    // before the subscription it travels on is dropped.
+    tokio::time::sleep(LEAVE_FLUSH_GRACE).await;
+    session.topic = None;
+    session.rendezvous = None;
+    session.reset_room_state();
+    emit(evt_tx, notify, NetEvent::RoomLeft { room });
+    emit(evt_tx, notify, NetEvent::PeersUpdated { peers: Vec::new() });
+    refresh_status(evt_tx, notify, session);
 }
 
 /// Leaves the current room and joins `room`, keeping the same endpoint.
@@ -2539,7 +2606,7 @@ async fn handle_connect_target(
                 emit(
                     evt_tx,
                     notify,
-                    NetEvent::SystemMessage(format!("Already in room '{}'.", ticket.room)),
+                    NetEvent::SystemMessage(format!("Already in group '{}'.", ticket.room)),
                 );
                 run_bootstrap(session);
                 return;
@@ -2550,7 +2617,7 @@ async fn handle_connect_target(
                 evt_tx,
                 notify,
                 NetEvent::SystemMessage(format!(
-                    "Joined room '{}' via invite ticket.",
+                    "Joined the group '{}' via invite code.",
                     ticket.room
                 )),
             );
@@ -2565,7 +2632,21 @@ async fn handle_connect_target(
                     );
                     return;
                 }
-                let Some((_, sender, _, _)) = session.handles() else { return };
+                // A Peer ID only says *who* to dial, not where to meet: there
+                // has to be a room to pull them into first. Said out loud,
+                // because pasting an id and having nothing happen at all
+                // looks like the app is broken.
+                let Some((_, sender, _, _)) = session.handles() else {
+                    emit(
+                        evt_tx,
+                        notify,
+                        NetEvent::SystemMessage(
+                            "Join a group first - a Peer ID is dialled into the group you are in."
+                                .into(),
+                        ),
+                    );
+                    return;
+                };
                 match sender.join_peers(vec![peer_id]).await {
                     Ok(()) => emit(
                         evt_tx,
@@ -2666,7 +2747,7 @@ async fn handle_gossip(
                         emit(
                             evt_tx,
                             notify,
-                            NetEvent::SystemMessage(format!("{label} joined the room")),
+                            NetEvent::SystemMessage(format!("{label} joined the group")),
                         );
                     }
                     // Somebody just arrived and asked who is here. Answer,
@@ -2684,7 +2765,7 @@ async fn handle_gossip(
                         emit(
                             evt_tx,
                             notify,
-                            NetEvent::SystemMessage(format!("{label} left the room")),
+                            NetEvent::SystemMessage(format!("{label} left the group")),
                         );
                     }
                 }
@@ -2741,7 +2822,7 @@ async fn handle_gossip(
             emit(
                 evt_tx,
                 notify,
-                NetEvent::SystemMessage("Busy room - some messages were skipped.".into()),
+                NetEvent::SystemMessage("Busy group - some messages were skipped.".into()),
             );
         }
     }
@@ -2851,6 +2932,12 @@ fn refresh_status(evt_tx: &mpsc::Sender<NetEvent>, notify: &Notify, session: &mu
         publish_status(evt_tx, notify, session, false, "OFFLINE");
         return;
     };
+    // In no room there is nobody to be connected to, and saying "waiting for
+    // peers" would suggest the app is doing something about it.
+    if session.topic.is_none() {
+        publish_status(evt_tx, notify, session, false, "NO GROUP");
+        return;
+    }
     let has_relay = node.endpoint.home_relay().get().ok().flatten().is_some();
     let neighbors = session.peers.neighbor_count();
     let known = session.peers.len();

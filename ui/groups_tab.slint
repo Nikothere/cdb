@@ -1,5 +1,5 @@
 import { Palette, LineEdit, Button, ScrollView } from "std-widgets.slint";
-import { Metrics, AppPalette } from "theme.slint";
+import { Metrics, AppPalette, M3IconButton } from "theme.slint";
 import { GroupRow, PeerRow } from "types.slint";
 
 export component GroupsTab inherits ScrollView {
@@ -9,11 +9,17 @@ export component GroupsTab inherits ScrollView {
     in-out property <string> connect-input;
     in property <string> you-label;
     in property <[PeerRow]> peers;
+    // The group being used, empty while there is none.
+    in property <string> room;
 
     callback add-group();
     callback join-group(name: string);
+    callback leave-group();
+    callback delete-group(name: string);
     callback copy-invite();
     callback connect();
+
+    property <bool> in-group: root.room != "";
 
     VerticalLayout {
         padding: Metrics.gap-md;
@@ -22,9 +28,11 @@ export component GroupsTab inherits ScrollView {
 
         Text { text: "Groups"; font-size: 16px; font-weight: 700; color: Palette.foreground; }
         Text {
-            text: "Everyone lands in the shared \"Global\" chat automatically - no invite needed. Create or join a separate group below.";
+            text: root.in-group
+                ? "You are in \"" + root.room + "\". Leave it to stop receiving its messages, or switch to another group below."
+                : "You are in no group, so nothing can be sent or received yet. Create one below, or paste a friend's invite code.";
             font-size: 11px;
-            color: Palette.foreground.with-alpha(0.65);
+            color: root.in-group ? Palette.foreground.with-alpha(0.65) : AppPalette.danger;
             wrap: word-wrap;
         }
 
@@ -41,6 +49,11 @@ export component GroupsTab inherits ScrollView {
 
         VerticalLayout {
             spacing: Metrics.gap-xs;
+            if root.groups.length == 0: Text {
+                text: "Your list is empty.";
+                font-size: 11.5px;
+                color: Palette.foreground.with-alpha(0.6);
+            }
             for g in root.groups: HorizontalLayout {
                 spacing: Metrics.gap-sm;
                 Text {
@@ -50,10 +63,23 @@ export component GroupsTab inherits ScrollView {
                     font-size: 12.5px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+                if g.is-current: Button {
+                    text: "Leave";
+                    clicked => { root.leave-group(); }
                 }
                 if !g.is-current: Button {
                     text: "Join";
                     clicked => { root.join-group(g.name); }
+                }
+                // Drops the group from this client's list only - a group is
+                // just a name, so there is nothing to delete for anyone else.
+                M3IconButton {
+                    glyph: "✕";
+                    glyph-color: AppPalette.danger;
+                    clicked => { root.delete-group(g.name); }
                 }
             }
         }
@@ -63,6 +89,7 @@ export component GroupsTab inherits ScrollView {
         Text { text: "Invite"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
         Button {
             text: "Copy Invite Ticket";
+            enabled: root.in-group;
             clicked => { root.copy-invite(); }
         }
         Rectangle {
@@ -95,7 +122,12 @@ export component GroupsTab inherits ScrollView {
         Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
 
         Text { text: "Participants"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
-        Text { text: "● " + root.you-label; font-size: 12.5px; color: Palette.foreground; }
+        if !root.in-group: Text {
+            text: "Nobody - you are in no group.";
+            font-size: 11.5px;
+            color: Palette.foreground.with-alpha(0.6);
+        }
+        if root.in-group: Text { text: "● " + root.you-label; font-size: 12.5px; color: Palette.foreground; }
         for p in root.peers: Text {
             text: "● " + p.label;
             font-size: 12.5px;
