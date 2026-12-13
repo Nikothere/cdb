@@ -1,0 +1,31 @@
+export struct MessageRow {
+    timestamp: string,
+    // Full line ("**Nickname:** message text") pre-rendered to CommonMark
+    // markup in Rust (src/markdown.rs) so nickname + body wrap together as a
+    // single run, matching the way a chat line reads.
+    body: styled-text,
+    // Pre-scaled absolute size for this row (the base chat text size, unless
+    // the message used the "-#" small-text prefix, in which case it's 80%).
+    font-size: length,
+    is-system: bool,
+    // The message as plain text, which `body` above cannot be read back as:
+    // what the context menu's "Copy" puts on the clipboard, and what a reply
+    // to this row quotes.
+    text: string,
+    author: string,
+    // "Nickname: snippet" of the message this one replies to, drawn above the
+    // body as a quote. Empty when the message is not a reply.
+    quote: string,
+    // Whether the message has an "@nickname" naming the user: the row is
+    // tinted so a ping is not missed in a wall of text.
+    mentions-me: bool,
+}
+
+export struct PeerRow {
+    label: string,
+}
+
+export struct GroupRow {
+    name: string,
+    is-current: bool,
+}

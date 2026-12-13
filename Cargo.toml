@@ -1,0 +1,82 @@
+[package]
+name = "p2p-chat"
+version = "0.1.0"
+edition = "2024"
+build = "build.rs"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[dependencies]
+# GUI (Material You design, winit backend covers Windows + X11/Wayland)
+slint = "1.19"
+arboard = "3"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1.2"
+
+# Error handling
+anyhow = "1"
+
+# Timestamps
+chrono = "0.4"
+
+
+# Internet P2P transport
+iroh = { version = "0.35", optional = true }
+iroh-base = { version = "0.35", optional = true }
+iroh-gossip = { version = "0.35", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"], optional = true }
+data-encoding = { version = "2", optional = true }
+futures-lite = { version = "2", optional = true }
+# OS entropy for identity keys (see net::random_secret_key). Pinned to the
+# rand_core 0.6 line iroh's SecretKey::generate expects.
+rand = { version = "0.8", optional = true }
+# Domain-separated key derivation (see net::kdf)
+sha2 = { version = "0.10", optional = true }
+
+# Key grab for Windows and X11 sessions (see src/keybind/grab.rs)
+global-hotkey = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+# Foreground-window handling, which is what actually brings the window up
+# when the bind fires (see src/winfocus/windows.rs).
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# KDE's global-shortcut service: the only mechanism that can grab keys
+# system-wide on a Wayland session (see src/keybind/kde.rs).
+zbus = { version = "5", features = ["blocking-api"] }
+# Window activation and active-window tracking (see src/winfocus.rs).
+x11rb = "0.13"
+
+[features]
+default = ["internet"]
+internet = [
+    "dep:iroh",
+    "dep:iroh-base",
+    "dep:iroh-gossip",
+    "dep:tokio",
+    "dep:data-encoding",
+    "dep:futures-lite",
+    "dep:rand",
+    "dep:sha2",
+]
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[patch.crates-io]
+iroh-relay = { path = "vendor/iroh-relay-0.35.0" }
+iroh = { path = "vendor/iroh-0.35.0" }
+iroh-gossip = { path = "vendor/iroh-gossip-0.35.0" }

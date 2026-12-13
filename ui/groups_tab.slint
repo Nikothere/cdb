@@ -1,0 +1,105 @@
+import { Palette, LineEdit, Button, ScrollView } from "std-widgets.slint";
+import { Metrics, AppPalette } from "theme.slint";
+import { GroupRow, PeerRow } from "types.slint";
+
+export component GroupsTab inherits ScrollView {
+    in-out property <string> new-group-input;
+    in property <[GroupRow]> groups;
+    in property <string> invite-ticket;
+    in-out property <string> connect-input;
+    in property <string> you-label;
+    in property <[PeerRow]> peers;
+
+    callback add-group();
+    callback join-group(name: string);
+    callback copy-invite();
+    callback connect();
+
+    VerticalLayout {
+        padding: Metrics.gap-md;
+        spacing: Metrics.gap-md;
+        alignment: start;
+
+        Text { text: "Groups"; font-size: 16px; font-weight: 700; color: Palette.foreground; }
+        Text {
+            text: "Everyone lands in the shared \"Global\" chat automatically - no invite needed. Create or join a separate group below.";
+            font-size: 11px;
+            color: Palette.foreground.with-alpha(0.65);
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "New group name...";
+                text <=> root.new-group-input;
+                accepted => { root.add-group(); }
+            }
+            Button { text: "Add"; clicked => { root.add-group(); } }
+        }
+
+        VerticalLayout {
+            spacing: Metrics.gap-xs;
+            for g in root.groups: HorizontalLayout {
+                spacing: Metrics.gap-sm;
+                Text {
+                    text: (g.is-current ? "● " : "○ ") + g.name;
+                    color: g.is-current ? AppPalette.online : Palette.foreground;
+                    font-weight: g.is-current ? 700 : 400;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if !g.is-current: Button {
+                    text: "Join";
+                    clicked => { root.join-group(g.name); }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
+
+        Text { text: "Invite"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
+        Button {
+            text: "Copy Invite Ticket";
+            clicked => { root.copy-invite(); }
+        }
+        Rectangle {
+            height: 46px;
+            background: Palette.alternate-background;
+            border-radius: Metrics.radius-sm;
+            clip: true;
+            Text {
+                x: 8px; y: 6px;
+                width: parent.width - 16px;
+                text: root.invite-ticket;
+                font-size: 10.5px;
+                color: Palette.foreground.with-alpha(0.8);
+                wrap: word-wrap;
+            }
+        }
+
+        Text { text: "Join via invite ticket or Peer ID:"; font-size: 11.5px; color: Palette.foreground.with-alpha(0.8); }
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "p2pchat:... or NodeId";
+                text <=> root.connect-input;
+                accepted => { root.connect(); }
+            }
+            Button { text: "Connect"; clicked => { root.connect(); } }
+        }
+
+        Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
+
+        Text { text: "Participants"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
+        Text { text: "● " + root.you-label; font-size: 12.5px; color: Palette.foreground; }
+        for p in root.peers: Text {
+            text: "● " + p.label;
+            font-size: 12.5px;
+            color: Palette.foreground.with-alpha(0.85);
+        }
+    }
+}

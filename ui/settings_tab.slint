@@ -1,0 +1,294 @@
+import { Palette, LineEdit, Button, Slider, Switch, ScrollView } from "std-widgets.slint";
+import { ColorSwatchPicker, Metrics } from "theme.slint";
+
+export component SettingsTab inherits ScrollView {
+    in-out property <string> nickname;
+    in property <color> nick-color;
+    in property <float> opacity-pct;
+    in property <color> bg-color;
+    in property <float> text-size;
+    in property <bool> hide-timestamps;
+    in property <bool> always-on-top;
+    in property <bool> x11-overlay-mode;
+    in property <bool> dark-theme;
+    in property <string> peer-id;
+    in-out property <string> peer-seed;
+
+    in property <string> hotkey-bind;
+    in property <string> hotkey-status;
+    // True only while the recorder is armed and waiting for a key press.
+    property <bool> recording: false;
+
+    callback nickname-edited(text: string);
+    callback nick-color-picked(c: color);
+    callback opacity-changed(v: float);
+    callback bg-color-picked(c: color);
+    callback text-size-changed(v: float);
+    callback hide-timestamps-toggled(v: bool);
+    callback always-on-top-toggled(v: bool);
+    callback x11-mode-toggled(v: bool);
+    callback dark-theme-toggled(v: bool);
+    callback copy-peer-id();
+    callback apply-seed();
+    callback random-seed();
+    // Fired once per recorded key press; Rust turns it into a hotkey string
+    // and registers it right away (no "Apply" step, no hand-typed combos).
+    // Returns true once a real bind was captured (false while only
+    // modifiers are held, so recording keeps waiting).
+    callback hotkey-captured(text: string, ctrl: bool, alt: bool, shift: bool, meta: bool) -> bool;
+    callback hotkey-cleared();
+
+    VerticalLayout {
+        padding: Metrics.gap-md;
+        spacing: Metrics.gap-md;
+        alignment: start;
+
+        Text { text: "Profile"; font-size: 16px; font-weight: 700; color: Palette.foreground; }
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: "Nickname:"; color: Palette.foreground; vertical-alignment: center; }
+            LineEdit {
+                horizontal-stretch: 1;
+                text <=> root.nickname;
+                edited(t) => { root.nickname-edited(t); }
+            }
+        }
+
+        Text { text: "Nickname color:"; color: Palette.foreground; }
+        ColorSwatchPicker { selected: root.nick-color; picked(c) => { root.nick-color-picked(c); } }
+
+        Text {
+            text: "Note: OOC messages are always shown in blue.";
+            font-size: 10.5px;
+            color: Palette.foreground.with-alpha(0.6);
+            wrap: word-wrap;
+        }
+        Text {
+            text: "Markdown: -# small text, *italic*, **bold**, __underline__, ~~strikethrough~~, `code`";
+            font-size: 10.5px;
+            color: Palette.foreground.with-alpha(0.6);
+            wrap: word-wrap;
+        }
+
+        Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
+
+        Text { text: "Appearance"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: "Window opacity:"; color: Palette.foreground; vertical-alignment: center; }
+            Slider {
+                horizontal-stretch: 1;
+                minimum: 10;
+                maximum: 100;
+                value: root.opacity-pct * 100;
+                changed(v) => { root.opacity-changed(v / 100); }
+            }
+        }
+        Text { text: "Background color:"; color: Palette.foreground; }
+        ColorSwatchPicker { selected: root.bg-color; picked(c) => { root.bg-color-picked(c); } }
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: "Message text size:"; color: Palette.foreground; vertical-alignment: center; }
+            Slider {
+                horizontal-stretch: 1;
+                minimum: 10;
+                maximum: 28;
+                value: root.text-size;
+                changed(v) => { root.text-size-changed(v); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: "Hide timestamps (only for you):"; color: Palette.foreground; vertical-alignment: center; }
+            Switch { checked: root.hide-timestamps; toggled => { root.hide-timestamps-toggled(self.checked); } }
+        }
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: "Dark theme:"; color: Palette.foreground; vertical-alignment: center; }
+            Switch { checked: root.dark-theme; toggled => { root.dark-theme-toggled(self.checked); } }
+        }
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: "Always on top:"; color: Palette.foreground; vertical-alignment: center; }
+            Switch { checked: root.always-on-top; toggled => { root.always-on-top-toggled(self.checked); } }
+        }
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: "X11 overlay mode (restart to apply):"; color: Palette.foreground; vertical-alignment: center; }
+            Switch { checked: root.x11-overlay-mode; toggled => { root.x11-mode-toggled(self.checked); } }
+        }
+        Text {
+            text: "Wayland has no 'keep above other windows' protocol, so the switch above does nothing for a native Wayland window. X11 overlay mode runs the window through XWayland, where staying on top - and the system-wide hotkey - actually work. Turn it off only if you prefer a native Wayland window; then set it up yourself in System Settings > Window Management > Window Rules, matching window class 'p2p-chat' with the property 'Keep above other windows'. Either way, a game in true fullscreen covers everything while it is the active window - use windowed or borderless mode for an overlay.";
+            font-size: 9.5px;
+            color: Palette.foreground.with-alpha(0.5);
+            wrap: word-wrap;
+        }
+
+        Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
+
+        Text { text: "Identity (Peer ID)"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: "My Peer ID:"; color: Palette.foreground; vertical-alignment: center; }
+            Button { text: "Copy ID"; clicked => { root.copy-peer-id(); } }
+        }
+        Rectangle {
+            height: 40px;
+            background: Palette.alternate-background;
+            border-radius: Metrics.radius-sm;
+            clip: true;
+            Text {
+                x: 8px; y: 6px;
+                width: parent.width - 16px;
+                text: root.peer-id;
+                font-size: 10.5px;
+                color: Palette.foreground.with-alpha(0.8);
+                wrap: word-wrap;
+            }
+        }
+
+        Text { text: "Change Peer ID (custom seed or hex key, 1/minute):"; font-size: 10.5px; color: Palette.foreground.with-alpha(0.7); wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Any text seed...";
+                text <=> root.peer-seed;
+            }
+            Button { text: "Apply"; clicked => { root.apply-seed(); } }
+            Button { text: "Random"; clicked => { root.random-seed(); } }
+        }
+
+        Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
+
+        Text { text: "Keybind"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
+        Text {
+            text: "Global hotkey: jumps to this window and starts typing a message, even while another app (e.g. your browser) is focused.";
+            font-size: 10.5px;
+            color: Palette.foreground.with-alpha(0.7);
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+
+            // Click (or hit "Record"), then press the combo: no typing, and
+            // the bind is registered the moment it's captured.
+            capture-box := Rectangle {
+                horizontal-stretch: 1;
+                height: 34px;
+                border-radius: Metrics.radius-sm;
+                background: Palette.alternate-background;
+                border-width: root.recording ? 2px : 1px;
+                border-color: root.recording ? Palette.accent-background : Palette.border.with-alpha(0.4);
+
+                Text {
+                    text: root.recording
+                        ? "Press the keys you want..."
+                        : (root.hotkey-bind == "" ? "No bind set - click to record" : root.hotkey-bind);
+                    color: root.recording
+                        ? Palette.accent-background
+                        : Palette.foreground.with-alpha(root.hotkey-bind == "" ? 0.5 : 1.0);
+                    font-size: 12.5px;
+                    font-weight: root.recording ? 400 : 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    width: 100%;
+                    height: 100%;
+                }
+
+                capture := FocusScope {
+                    width: 100%;
+                    height: 100%;
+                    // Recording is always started deliberately, never by tab
+                    // navigation passing through.
+                    focus-on-tab-navigation: false;
+
+                    key-pressed(event) => {
+                        if (!root.recording) {
+                            return reject;
+                        }
+                        if (root.hotkey-captured(
+                            event.text,
+                            event.modifiers.control,
+                            event.modifiers.alt,
+                            event.modifiers.shift,
+                            event.modifiers.meta,
+                        )) {
+                            root.recording = false;
+                            release-focus-timer.running = true;
+                        }
+                        accept
+                    }
+
+                    // Leaving the window (or just clicking elsewhere) ends
+                    // recording: the window manager sends focus out with
+                    // reason WindowActivation, and `recording` going false is
+                    // what actually stops keys from being swallowed.
+                    focus-lost(reason) => {
+                        root.recording = false;
+                    }
+
+                    // Coming back to the window re-sends focus to whatever
+                    // held it, which would silently re-arm the recorder -
+                    // hand the focus back instead. Deferred through a timer
+                    // so we don't re-enter focus handling.
+                    focus-gained(reason) => {
+                        if (!root.recording) {
+                            release-focus-timer.running = true;
+                        }
+                    }
+                }
+
+                release-focus-timer := Timer {
+                    interval: 1ms;
+                    running: false;
+                    triggered => {
+                        self.running = false;
+                        capture.clear-focus();
+                    }
+                }
+
+                TouchArea {
+                    clicked => {
+                        root.recording = true;
+                        capture.focus();
+                    }
+                }
+            }
+
+            Button {
+                text: root.recording ? "Cancel" : "Record";
+                clicked => {
+                    if (root.recording) {
+                        root.recording = false;
+                        release-focus-timer.running = true;
+                    } else {
+                        root.recording = true;
+                        capture.focus();
+                    }
+                }
+            }
+            Button { text: "Clear"; clicked => { root.hotkey-cleared(); } }
+        }
+
+        if root.hotkey-status != "": Text {
+            text: root.hotkey-status;
+            font-size: 10.5px;
+            color: Palette.foreground.with-alpha(0.7);
+            wrap: word-wrap;
+        }
+        Text {
+            text: "On KDE the bind is registered with the desktop's own shortcut service, so it works while any application is focused - it also shows up in System Settings > Shortcuts as 'CDB Chat'. Elsewhere the app grabs the key itself (Windows, X11); inside a Wayland session that only fires while an X11 window is focused, so there bind a desktop shortcut to 'p2p-chat --focus' instead - it raises this window, and starts the app if it isn't running.";
+            font-size: 9.5px;
+            color: Palette.foreground.with-alpha(0.5);
+            wrap: word-wrap;
+        }
+    }
+}

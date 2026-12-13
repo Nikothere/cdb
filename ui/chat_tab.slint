@@ -1,0 +1,442 @@
+import { Palette, LineEdit, Button, ScrollView } from "std-widgets.slint";
+import { Metrics, M3IconButton, AppPalette } from "theme.slint";
+import { MessageRow } from "types.slint";
+
+// One chat line. Laid out by hand (instead of with a HorizontalLayout) so the
+// message body gets an explicit width: a layout would honour the text's
+// natural width and let a long message push the row sideways, while a fixed
+// width makes the text wrap and the row grow *downwards* instead.
+component ChatRow inherits Rectangle {
+    in property <MessageRow> msg;
+    in property <bool> hide-timestamp;
+    in property <length> available-width;
+
+    callback reply();
+    callback copy();
+
+    property <length> gutter: root.hide-timestamp ? 0px : ts.preferred-width + Metrics.gap-sm;
+    property <length> text-width: max(40px, root.available-width - root.gutter);
+    property <bool> has-quote: root.msg.quote != "";
+    // Height the quote line takes above the body, zero when there is none.
+    property <length> quote-height: root.has-quote ? quote.height : 0px;
+
+    width: root.available-width;
+    height: root.quote-height + body.height + 2 * Metrics.gap-xs;
+    // A line that pings the user is tinted, so it is not lost in a wall of
+    // text that scrolled past while they were looking elsewhere.
+    background: root.msg.mentions-me ? AppPalette.ping.with-alpha(0.14) : transparent;
+    border-radius: Metrics.radius-sm;
+
+    // Right-click anywhere on the line. Selecting the text with the mouse
+    // works too, but a drag inside a scrolling list is fiddly and the
+    // selection goes as soon as the focus does - so copying a message is
+    // offered here, where it can't be missed.
+    ContextMenuArea {
+        width: 100%;
+        height: 100%;
+
+        Menu {
+            MenuItem {
+                title: "Reply";
+                // Nothing to reply to on a line the app wrote itself.
+                enabled: !root.msg.is-system;
+                activated => { root.reply(); }
+            }
+            MenuItem {
+                title: "Copy";
+                activated => { root.copy(); }
+            }
+        }
+
+        ts := Text {
+            x: 0px;
+            // Sits next to the message itself, not next to its quote.
+            y: Metrics.gap-xs + root.quote-height;
+            visible: !root.hide-timestamp;
+            text: root.msg.timestamp;
+            color: Palette.foreground.with-alpha(0.45);
+            font-size: root.msg.font-size * 0.72;
+            vertical-alignment: top;
+        }
+
+        // The quoted message, on one elided line: a reply has to show what
+        // it answers, but it must not cost more room than the reply itself.
+        quote := Rectangle {
+            x: root.gutter;
+            y: Metrics.gap-xs;
+            width: root.text-width;
+            height: quote-text.preferred-height;
+            visible: root.has-quote;
+
+            Rectangle {
+                width: 2px;
+                height: 100%;
+                x: 0px;
+                y: 0px;
+                border-radius: 1px;
+                background: Palette.accent-background.with-alpha(0.75);
+            }
+
+            quote-text := Text {
+                x: 2px + Metrics.gap-xs;
+                y: 0px;
+                width: parent.width - 2px - Metrics.gap-xs;
+                text: root.msg.quote;
+                color: Palette.foreground.with-alpha(0.5);
+                font-size: root.msg.font-size * 0.78;
+                wrap: no-wrap;
+                overflow: elide;
+                vertical-alignment: top;
+            }
+        }
+
+        body := StyledText {
+            x: root.gutter;
+            y: Metrics.gap-xs + root.quote-height;
+            width: root.text-width;
+            text: root.msg.body;
+            default-color: Palette.foreground;
+            default-font-size: root.msg.font-size;
+            vertical-alignment: top;
+            selectable: true;
+        }
+    }
+}
+
+export component ChatTab inherits VerticalLayout {
+    in property <string> room;
+    in property <int> participant-count;
+    in property <[MessageRow]> messages;
+    in property <bool> hide-timestamps;
+    in-out property <string> message-input;
+    // How much of the box is used up, and how much there is: counted in Rust
+    // (AppState::set_input_length), which refuses a longer message, so the
+    // number shown here and the one in the refusal are the same number.
+    in property <int> message-chars;
+    in property <int> message-char-limit;
+    in property <bool> ooc;
+    // The message the next send replies to, empty when not replying. Rust
+    // reads both back when the message goes out.
+    in-out property <string> reply-author;
+    in-out property <string> reply-text;
+    // The names offered for the "@" being typed, worked out in Rust from
+    // what is in the box and who is in the room (see
+    // AppState::update_mention_suggestions). Empty means nothing is offered.
+    in property <[string]> mention-candidates;
+    in-out property <int> mention-index;
+
+    callback send-message();
+    callback toggle-ooc();
+    callback copy-message(text: string);
+    // Every keystroke in the message box, so the offer above can follow it.
+    callback input-edited(text: string);
+    callback mention-picked(index: int);
+    callback mention-cancelled();
+
+    property <bool> mention-open: root.mention-candidates.length > 0;
+    // Over the limit: the counter says so, and a send would be refused.
+    property <bool> over-limit: root.message-chars > root.message-char-limit;
+
+    // Whether the view is parked at the newest message. A couple of lines of
+    // slack, so "close enough to the bottom" counts as following the chat.
+    //
+    // Read from functions and change handlers only, never from a binding that
+    // decides a size: it is computed *from* the list's layout, so feeding it
+    // back into the layout is a binding loop the compiler rejects.
+    property <bool> at-bottom: -list.content-y >= list.content-height - list.visible-height - 24px;
+    // Set while a scroll to the bottom waits for the list's layout to catch
+    // up with the model (see note-incoming / apply-incoming).
+    property <bool> scroll-queued;
+    // A message arrived while the reader was somewhere further up.
+    property <bool> unread-below;
+    // ...and one of those messages pinged them.
+    property <bool> unread-mention;
+
+    changed at-bottom => {
+        if (root.at-bottom) {
+            root.caught-up();
+        }
+    }
+
+    // Back at the newest message: there is nothing left to catch up on.
+    function caught-up() {
+        root.unread-below = false;
+        root.unread-mention = false;
+    }
+
+    public function scroll-to-bottom() {
+        list.scroll-to-bottom();
+    }
+
+    // Called from Rust just *before* a row is appended, while the list still
+    // has the layout the reader is looking at: a reader who scrolled up to
+    // read something stays where they put the view, and is told there is
+    // something new below instead of being yanked down to it.
+    public function note-incoming(mention: bool) {
+        if (root.scroll-queued || root.at-bottom) {
+            root.scroll-queued = true;
+        } else {
+            root.unread-below = true;
+            root.unread-mention = root.unread-mention || mention;
+        }
+    }
+
+    // Called from Rust one frame later, once the appended row has a height.
+    public function apply-incoming() {
+        if (root.scroll-queued) {
+            root.scroll-queued = false;
+            root.caught-up();
+            list.scroll-to-bottom();
+        }
+    }
+
+    // What the user does themselves - sending a line, clearing the chat -
+    // always brings the newest line into view.
+    public function pin-bottom() {
+        root.scroll-queued = true;
+    }
+
+    public function focus-input() {
+        input.focus();
+    }
+
+    // Leaves typing mode: the message box stops holding the keyboard, so
+    // the next keystroke is not silently typed into a window the user is no
+    // longer looking at. Nothing is being typed any more, so nothing is
+    // being offered either.
+    public function release-input() {
+        root.mention-cancelled();
+        input.clear-focus();
+    }
+
+    // Puts a worked-out line (a mention completed, see
+    // AppState::apply_mention) in the box, with the cursor at `cursor`.
+    public function set-input(text: string, cursor: int) {
+        root.message-input = text;
+        input.set-selection-offsets(cursor, cursor);
+        input.focus();
+    }
+
+    public function cancel-reply() {
+        root.reply-author = "";
+        root.reply-text = "";
+    }
+
+    list := ScrollView {
+        vertical-stretch: 1;
+
+        public function scroll-to-bottom() {
+            self.content-y = -max(0px, self.content-height - self.visible-height);
+        }
+
+        // Scrolling back down by hand is the other way to catch up.
+        scrolled => {
+            if (root.at-bottom) {
+                root.caught-up();
+            }
+        }
+
+        VerticalLayout {
+            width: list.visible-width;
+            padding: Metrics.gap-sm;
+            alignment: start;
+            Text {
+                width: list.visible-width - 2 * Metrics.gap-sm;
+                text: "Room: " + root.room + "  ·  Participants: " + root.participant-count;
+                color: Palette.foreground.with-alpha(0.65);
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            Rectangle { height: Metrics.gap-xs; }
+            for msg-row in root.messages: ChatRow {
+                msg: msg-row;
+                hide-timestamp: root.hide-timestamps;
+                available-width: list.visible-width - 2 * Metrics.gap-sm;
+                reply => {
+                    root.reply-author = msg-row.author;
+                    root.reply-text = msg-row.text;
+                    input.focus();
+                }
+                copy => {
+                    root.copy-message(msg-row.text);
+                }
+            }
+        }
+    }
+
+    // Shown while there is something to catch up on; scrolling back down
+    // (by hand or from here) is what takes it away again.
+    if root.unread-below: Rectangle {
+        height: 22px;
+        background: root.unread-mention
+            ? AppPalette.ping.with-alpha(new-area.has-hover ? 0.55 : 0.32)
+            : Palette.accent-background.with-alpha(new-area.has-hover ? 0.5 : 0.28);
+        animate background { duration: 100ms; }
+
+        Text {
+            width: 100%;
+            height: 100%;
+            text: root.unread-mention ? "↓  New message mentioning you" : "↓  New messages";
+            color: Palette.foreground;
+            font-size: 11px;
+            font-weight: root.unread-mention ? 700 : 400;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        new-area := TouchArea {
+            clicked => {
+                root.caught-up();
+                list.scroll-to-bottom();
+            }
+        }
+    }
+
+    // The names "@" is offering, right above the box they go into. The one
+    // under `mention-index` is what Tab or Enter takes.
+    if root.mention-open: Rectangle {
+        height: suggestions.preferred-height;
+        background: Palette.alternate-background.with-alpha(0.95);
+
+        suggestions := VerticalLayout {
+            padding: 2px;
+
+            for nick[i] in root.mention-candidates: Rectangle {
+                height: 22px;
+                border-radius: Metrics.radius-sm;
+                background: i == root.mention-index
+                    ? Palette.accent-background.with-alpha(0.45)
+                    : (pick.has-hover ? Palette.border.with-alpha(0.25) : transparent);
+
+                HorizontalLayout {
+                    padding-left: Metrics.gap-sm;
+                    padding-right: Metrics.gap-sm;
+                    alignment: start;
+                    Text {
+                        text: "@" + nick;
+                        color: Palette.foreground;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                pick := TouchArea {
+                    clicked => { root.mention-picked(i); }
+                }
+            }
+        }
+    }
+
+    if root.reply-author != "": Rectangle {
+        height: 26px;
+        background: Palette.alternate-background.with-alpha(0.7);
+
+        HorizontalLayout {
+            padding-left: Metrics.gap-sm;
+            padding-right: Metrics.gap-xs;
+            padding-top: 3px;
+            padding-bottom: 3px;
+            spacing: Metrics.gap-sm;
+
+            Rectangle {
+                width: 2px;
+                border-radius: 1px;
+                background: Palette.accent-background.with-alpha(0.75);
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: "Replying to " + root.reply-author + ": " + root.reply-text;
+                color: Palette.foreground.with-alpha(0.7);
+                font-size: 11px;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+
+            M3IconButton {
+                glyph: "×";
+                clicked => { root.cancel-reply(); }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Metrics.gap-sm;
+        padding-right: Metrics.gap-sm;
+        padding-top: Metrics.gap-xs;
+        padding-bottom: Metrics.gap-xs;
+        spacing: Metrics.gap-sm;
+
+        ooc-toggle := Rectangle {
+            width: 52px;
+            height: 28px;
+            border-radius: Metrics.radius-pill;
+            background: root.ooc ? AppPalette.ooc.with-alpha(0.25) : Palette.border.with-alpha(0.15);
+            Text {
+                text: root.ooc ? "OOC" : "IC";
+                color: root.ooc ? AppPalette.ooc : Palette.foreground;
+                font-weight: 700;
+                font-size: 11px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: 100%;
+            }
+            TouchArea {
+                clicked => { root.toggle-ooc(); }
+            }
+        }
+
+        input := LineEdit {
+            horizontal-stretch: 1;
+            placeholder-text: "Click here to start typing";
+            text <=> root.message-input;
+            accepted => { root.send-message(); }
+            edited(text) => { root.input-edited(text); }
+
+            // While names are on offer, the keys that drive the list are the
+            // list's: taking them here is what stops Enter from sending a
+            // half-typed "@nik" and Tab from walking the focus away.
+            key-pressed(event) => {
+                if (!root.mention-open) {
+                    return EventResult.reject;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.mention-index = max(0, root.mention-index - 1);
+                    return EventResult.accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.mention-index = min(root.mention-candidates.length - 1, root.mention-index + 1);
+                    return EventResult.accept;
+                }
+                if (event.text == Key.Tab || event.text == Key.Return) {
+                    root.mention-picked(root.mention-index);
+                    return EventResult.accept;
+                }
+                if (event.text == Key.Escape) {
+                    root.mention-cancelled();
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+        }
+
+        // "123 / 1000", beside the box rather than in the refusal alone: the
+        // limit is worth seeing while there is still room to stay under it.
+        Text {
+            min-width: 56px;
+            text: root.message-chars + " / " + root.message-char-limit;
+            color: root.over-limit ? AppPalette.danger : Palette.foreground.with-alpha(0.5);
+            font-size: 10.5px;
+            font-weight: root.over-limit ? 700 : 400;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        Button {
+            text: "Send";
+            primary: true;
+            clicked => { root.send-message(); }
+        }
+    }
+}

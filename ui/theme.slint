@@ -1,0 +1,141 @@
+import { Palette } from "std-widgets.slint";
+
+// Small set of extra semantic colors the Material "std-widgets" Palette
+// doesn't carry (it only exposes background/foreground/accent/border roles).
+// Values follow Material You's dark and light tonal conventions.
+export global AppPalette {
+    out property <color> online: Palette.color-scheme == ColorScheme.dark ? #8bd17c : #2e7d32;
+    out property <color> offline: Palette.color-scheme == ColorScheme.dark ? #f2c879 : #a06800;
+    out property <color> ooc: Palette.color-scheme == ColorScheme.dark ? #8ab4ff : #3760c9;
+    out property <color> danger: Palette.color-scheme == ColorScheme.dark ? #ffb4ab : #ba1a1a;
+    // The amber a "@nickname" naming the user is written in (see PING_COLOR
+    // in src/markdown.rs), used here for the tint on the row it sits on and
+    // for the "you were mentioned" bar.
+    out property <color> ping: Palette.color-scheme == ColorScheme.dark ? #ffc46b : #a35d00;
+}
+
+export global Metrics {
+    out property <length> radius-sm: 8px;
+    out property <length> radius-md: 14px;
+    out property <length> radius-lg: 22px;
+    out property <length> radius-pill: 999px;
+    out property <length> gap-xs: 4px;
+    out property <length> gap-sm: 8px;
+    out property <length> gap-md: 14px;
+    out property <length> gap-lg: 20px;
+    out property <length> title-bar-height: 30px;
+}
+
+// Borderless icon button, used for window chrome (close/minimize) and other
+// compact affordances std-widgets' Button isn't shaped for.
+export component M3IconButton inherits Rectangle {
+    in property <string> glyph;
+    in property <color> glyph-color: Palette.foreground;
+    callback clicked();
+
+    width: 24px;
+    height: 24px;
+    border-radius: Metrics.radius-pill;
+    background: touch.pressed ? Palette.border.with-alpha(0.35) : touch.has-hover ? Palette.border.with-alpha(0.18) : transparent;
+    animate background { duration: 100ms; }
+
+    Text {
+        text: root.glyph;
+        color: root.glyph-color;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// Pill-shaped segmented item, used for the Chat / Groups / Settings switcher.
+export component M3SegmentedItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 28px;
+    border-radius: Metrics.radius-pill;
+    background: selected ? Palette.accent-background : (touch.has-hover ? Palette.border.with-alpha(0.14) : transparent);
+    animate background { duration: 120ms; }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        Text {
+            text: root.text;
+            color: selected ? Palette.accent-foreground : Palette.foreground;
+            font-size: 12.5px;
+            font-weight: selected ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// A single round color swatch, used by ColorSwatchPicker below.
+component ColorSwatch inherits Rectangle {
+    in property <color> c;
+    in property <color> selected;
+    callback picked(c: color);
+
+    width: 20px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.c;
+    border-width: root.c == root.selected ? 2px : 1px;
+    border-color: root.c == root.selected ? Palette.accent-background : Palette.border.with-alpha(0.4);
+    TouchArea {
+        clicked => { root.picked(root.c); }
+    }
+}
+
+// A curated palette of Material-ish tonal swatches the user picks from for
+// their nickname/message/background colors, plus a ring on whichever
+// one (if any) matches the currently selected color. Spans from pure white
+// down to pure black (with a Material "dark surface" near-black in between)
+// so an actually-dark background/theme is reachable, not just mid-gray.
+export component ColorSwatchPicker inherits VerticalLayout {
+    in property <color> selected;
+    callback picked(c: color);
+
+    spacing: Metrics.gap-xs;
+    property <[color]> row1: [
+        #e57373, #f06292, #ba68c8, #9575cd, #7986cb, #64b5f6, #4dd0e1, #4db6ac,
+    ];
+    property <[color]> row2: [
+        #81c784, #aed581, #ffd54f, #ffb74d, #a1887f, #e0e0e0, #90a4ae, #ffffff,
+    ];
+    property <[color]> row3: [
+        #c62828, #ad1457, #6a1b9a, #4527a0, #283593, #1565c0, #00838f, #00695c,
+    ];
+    property <[color]> row4: [
+        #2e7d32, #558b2f, #f9a825, #ef6c00, #4e342e, #37474f, #121212, #000000,
+    ];
+
+    HorizontalLayout {
+        spacing: Metrics.gap-xs;
+        for sw in root.row1: ColorSwatch { c: sw; selected: root.selected; picked(cc) => { root.picked(cc); } }
+    }
+    HorizontalLayout {
+        spacing: Metrics.gap-xs;
+        for sw in root.row2: ColorSwatch { c: sw; selected: root.selected; picked(cc) => { root.picked(cc); } }
+    }
+    HorizontalLayout {
+        spacing: Metrics.gap-xs;
+        for sw in root.row3: ColorSwatch { c: sw; selected: root.selected; picked(cc) => { root.picked(cc); } }
+    }
+    HorizontalLayout {
+        spacing: Metrics.gap-xs;
+        for sw in root.row4: ColorSwatch { c: sw; selected: root.selected; picked(cc) => { root.picked(cc); } }
+    }
+}
+

@@ -1,0 +1,2891 @@
+//! Internet P2P transport: iroh endpoint + iroh-gossip swarm, driven by a
+//! single background task that owns all network state.
+//!
+//! The UI talks to it through [`NetCommand`]/[`NetEvent`] channels and never
+//! touches iroh directly, so this module has no GUI dependency.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::str::FromStr;
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{bail, Context, Result};
+use data_encoding::{BASE32_NOPAD, HEXLOWER, HEXLOWER_PERMISSIVE};
+use futures_lite::StreamExt;
+use iroh::discovery::pkarr::{PkarrPublisher, PkarrResolver};
+use iroh::discovery::{Discovery, NodeData, UserData};
+use iroh::protocol::Router;
+use iroh::{Endpoint, NodeAddr, NodeId, PublicKey, RelayMode, SecretKey};
+use iroh_base::Signature;
+use iroh_gossip::net::{
+    Event, Gossip, GossipEvent, GossipReceiver, GossipSender, JoinOptions, GOSSIP_ALPN,
+};
+use iroh_gossip::proto::{HyparviewConfig, PlumtreeConfig, TopicId};
+use rand::seq::SliceRandom;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::sync::mpsc as tokio_mpsc;
+use tokio::time::{Instant, MissedTickBehavior};
+
+const TICKET_PREFIX: &str = "p2pchat:";
+
+/// The room everyone lands in without doing anything.
+pub const DEFAULT_ROOM: &str = "Global";
+
+/// Wire protocol version.
+///
+/// Bumped from the unsigned v1 envelope: every message now carries an ed25519
+/// signature (see [`Envelope`]). A peer speaking another version is ignored
+/// rather than misread, and since v1 had no authentication at all there is
+/// deliberately no fallback to it.
+const PROTOCOL_VERSION: u8 = 2;
+
+/// Ceiling for a single gossip message, which must match across the network
+/// or large messages become undeliverable for whoever configured less.
+///
+/// iroh-gossip defaults to 4 KiB, which the signed envelope plus a
+/// [`MAX_TEXT_CHARS`] message can exceed.
+const MAX_GOSSIP_MESSAGE_SIZE: usize = 16 * 1024;
+
+/// Longest message a user may type, in characters (not bytes).
+///
+/// The counter beside the message box counts up to this, and a longer line
+/// is refused locally instead of being sent (see
+/// `AppState::send_current_message`).
+pub const MAX_MESSAGE_CHARS: usize = 1000;
+/// Longest chat line accepted, in characters (not bytes).
+///
+/// Larger than [`MAX_MESSAGE_CHARS`] because a line carries more than what
+/// was typed: the OOC wrapper, and on a reply the quoted message it answers
+/// (see `markdown::encode_reply`). That the slack is enough is checked by
+/// `markdown::tests::a_full_length_line_fits_the_wire_limit`.
+pub const MAX_TEXT_CHARS: usize = 1200;
+/// Longest nickname accepted, in characters.
+pub const MAX_NICKNAME_CHARS: usize = 32;
+/// Longest room name accepted, in characters.
+pub const MAX_ROOM_CHARS: usize = 64;
+/// Most peer addresses honoured from a pasted invite ticket.
+const MAX_TICKET_PEERS: usize = 16;
+/// Longest invite ticket accepted, before base32-decoding it.
+const MAX_TICKET_CHARS: usize = 8 * 1024;
+
+/// How far a message's claimed timestamp may be from our own clock. Outside
+/// this window it is dropped, which bounds how long a captured message stays
+/// replayable.
+const MAX_CLOCK_SKEW: Duration = Duration::from_secs(300);
+/// Shortest gap between two notices about the same kind of dropped message
+/// (see [`report_rejection`]). The cause applies to every message from the
+/// peer concerned, so saying it once per message would be the whole chat.
+const REJECTION_NOTICE_INTERVAL: Duration = Duration::from_secs(120);
+
+/// Presence announcement interval. Every peer re-announces itself this often,
+/// which is what keeps the participant list fresh.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
+/// A peer that has not been heard from for this long is dropped from the
+/// participant list. Comfortably more than three heartbeats, so a couple of
+/// lost announcements don't make people flicker in and out.
+const PEER_TIMEOUT: Duration = Duration::from_secs(75);
+/// How long to let the "leaving" message actually go out before the endpoint
+/// is torn down. `GossipSender::broadcast` only queues it for the gossip
+/// actor, so closing immediately would discard it.
+const LEAVE_FLUSH_GRACE: Duration = Duration::from_millis(400);
+/// How many times the "leaving" message is sent on the way out.
+const LEAVE_ATTEMPTS: usize = 2;
+/// How often the participant list is checked for timed-out peers.
+const PRUNE_INTERVAL: Duration = Duration::from_secs(15);
+/// Above this many peers timing out in one round, the chat gets a single
+/// summary line instead of one notice each.
+const MAX_INDIVIDUAL_DEPARTURE_NOTICES: usize = 3;
+/// Shortest gap between two announcements sent to our direct neighbours, so a
+/// burst of membership churn can't turn into an announcement storm.
+const NEIGHBOR_ANNOUNCE_DEBOUNCE: Duration = Duration::from_secs(1);
+/// Shortest gap between two announcements flooded to the whole room.
+const BROADCAST_ANNOUNCE_DEBOUNCE: Duration = Duration::from_secs(3);
+/// How long after joining a room every new neighbour triggers a fresh
+/// `Hello`.
+///
+/// A single `Hello` at the moment the first neighbour appears only reaches
+/// the part of the swarm that exists at that instant, which in a room filling
+/// up all at once is almost nobody. Re-greeting as the overlay grows is what
+/// makes the participant list converge in seconds.
+const JOIN_SETTLE_WINDOW: Duration = Duration::from_secs(40);
+
+/// How often we re-resolve the room's rendezvous record while connected, to
+/// heal a partition that gossip alone would not notice.
+///
+/// This has to keep running even when everything looks fine locally: a client
+/// sitting in a small partition with a full set of neighbours cannot tell the
+/// difference from inside, and backing off on that basis left such a client
+/// cut off (and, once presence timed out, convinced the room had emptied).
+/// One lookup per client per interval is the price of bounding that.
+const BOOTSTRAP_INTERVAL: Duration = Duration::from_secs(30);
+/// How often we re-resolve while the overlay is thinner than we want, i.e.
+/// while we still have peers to link to. Slightly keener than the steady
+/// interval, because that is also when the room is most likely to be split:
+/// HyParView evicts a random neighbour whenever its active view is full, so
+/// clients that joined through the same bootstrap peer can end up in separate
+/// components, each internally connected and each unaware of the other.
+/// Every component dials the same handful of peers named in the rendezvous
+/// record, which is what bridges them.
+const BOOTSTRAP_THIN_INTERVAL: Duration = Duration::from_secs(20);
+/// Retry schedule while we have no neighbours at all: fast at first, so a
+/// second client joining an empty room does not sit out a long tick, then
+/// backing off so a client left alone for hours is not polling hard.
+const BOOTSTRAP_RETRY_MIN: Duration = Duration::from_secs(2);
+const BOOTSTRAP_RETRY_MAX: Duration = Duration::from_secs(8);
+/// How long to wait for a relay connection before telling the user that
+/// something on this network is in the way.
+const RELAY_WARNING_DELAY: Duration = Duration::from_secs(25);
+/// How long a rendezvous lookup may take before it is abandoned and retried
+/// on the next tick.
+///
+/// The lookup is a plain HTTPS request to a pkarr relay over whatever network
+/// the user happens to be on, and a captive portal or a filtering middlebox
+/// can leave such a request hanging for minutes rather than refusing it. No
+/// lookup that slow is any use to the join path, and an unbounded one used to
+/// stall the whole network loop (see [`spawn_room_lookup`]).
+const ROOM_LOOKUP_TIMEOUT: Duration = Duration::from_secs(8);
+/// How many peers publish the room's rendezvous record at any one time. The
+/// slots go to the numerically lowest node ids in the room, so the set is
+/// stable and the pkarr relay sees a handful of writers rather than everyone.
+const PUBLISHER_SLOTS: usize = 3;
+
+/// How many direct gossip neighbours we actively dial for.
+///
+/// Deliberately below the membership layer's active-view capacity (see
+/// [`membership_config`]), so there is always room to accept an inbound join
+/// without evicting an existing neighbour. Below this count the overlay is
+/// thin enough that losing one peer can split the room, so we dial more.
+const DESIRED_NEIGHBORS: usize = 5;
+/// Most peers dialled in one bootstrap round, so healing a thin overlay does
+/// not turn into a connection storm.
+const MAX_DIAL_BATCH: usize = 8;
+/// Shortest gap between two writes of a room's rendezvous record.
+const RENDEZVOUS_UPDATE_DEBOUNCE: Duration = Duration::from_secs(5);
+/// How long a client with no neighbours leaves a rendezvous record that names
+/// other people alone before taking it over.
+///
+/// Long enough for the dials that record set off to land - a first connection
+/// goes through discovery, a relay and usually hole punching, and the
+/// membership layer gives a neighbour request 10s before it gives up - and
+/// short enough that a room whose record points only at people who have since
+/// closed the app becomes reachable again while somebody is still looking at
+/// it. That is the state the default room was observed in: one advertised
+/// node id, answering nothing.
+const ISOLATED_TAKEOVER: Duration = Duration::from_secs(15);
+
+/// Inbound per-author flood protection: burst allowance, and the sustained
+/// rate it refills at.
+const INBOUND_BURST: f64 = 12.0;
+const INBOUND_REFILL_PER_SEC: f64 = 1.5;
+/// Most authors tracked for rate limiting / replay suppression at once.
+const MAX_TRACKED_AUTHORS: usize = 512;
+/// Number of recent message digests remembered to suppress replays.
+const SEEN_CACHE_CAPACITY: usize = 8192;
+
+/// How long to wait before asking an author to re-send a message we never
+/// got. gossip delivers out of order, so most apparent gaps fill themselves.
+const REPAIR_REQUEST_DELAY: Duration = Duration::from_secs(2);
+/// After this long a gap is written off and the chat says so, rather than
+/// quietly missing a line forever.
+const REPAIR_GIVE_UP: Duration = Duration::from_secs(30);
+/// How often outstanding gaps are chased.
+const REPAIR_INTERVAL: Duration = Duration::from_secs(2);
+/// Most repair requests sent in one round, so a peer that fell behind badly
+/// does not answer with a flood.
+const MAX_REPAIR_REQUESTS_PER_ROUND: usize = 4;
+/// How long before the same gap is asked for again.
+const REPAIR_RETRY_INTERVAL: Duration = Duration::from_secs(8);
+/// Most outstanding gaps tracked per author.
+const MAX_TRACKED_GAPS: usize = 64;
+/// How many of our own sent messages are kept available for re-sending.
+const SENT_HISTORY_LEN: usize = 64;
+
+/// Called from the background network task whenever a new `NetEvent` is
+/// pushed, so the UI thread knows to wake up and drain the channel. Kept
+/// generic (rather than tying `net` to a specific GUI toolkit) so this module
+/// has no UI dependency at all.
+pub type Notify = Arc<dyn Fn() + Send + Sync>;
+
+/// Visual identity broadcast alongside chat traffic.
+#[derive(Debug, Clone)]
+pub struct Profile {
+    pub nickname: String,
+    pub nick_color: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct PeerVisual {
+    pub nick_color: u32,
+}
+
+impl Default for PeerVisual {
+    fn default() -> Self {
+        Self { nick_color: 0x64B4FF }
+    }
+}
+
+/// One row of the participant list, as the network task sees it.
+#[derive(Debug, Clone)]
+pub struct PeerSnapshot {
+    pub node_id: String,
+    pub nickname: Option<String>,
+}
+
+/// Commands sent from the UI thread to the background P2P network task.
+#[derive(Debug)]
+pub enum NetCommand {
+    /// Rebind the endpoint under a different key. `secret_key_hex` is the
+    /// resolved key; the UI owns persisting it.
+    RestartIdentity {
+        secret_key_hex: String,
+        room: String,
+        profile: Profile,
+    },
+    SwitchRoom {
+        room: String,
+        profile: Profile,
+    },
+    ConnectTarget {
+        target: String,
+        profile: Profile,
+    },
+    SendMessage {
+        profile: Profile,
+        text: String,
+    },
+    Announce {
+        profile: Profile,
+    },
+    /// Leave the room politely and stop the network task.
+    Shutdown,
+}
+
+/// Events sent from the background P2P network task to the UI thread.
+#[derive(Debug)]
+pub enum NetEvent {
+    IdentityReady {
+        node_id: String,
+        invite_ticket: String,
+        room: String,
+    },
+    StatusChanged {
+        online: bool,
+        status_text: String,
+    },
+    /// The whole participant list, so the UI rebuilds its model once per
+    /// change instead of once per peer event.
+    PeersUpdated {
+        peers: Vec<PeerSnapshot>,
+    },
+    MessageReceived {
+        author: String,
+        text: String,
+        visual: PeerVisual,
+    },
+    RoomSwitched {
+        room: String,
+        invite_ticket: String,
+    },
+    SystemMessage(String),
+}
+
+// ---------------------------------------------------------------------------
+// Key derivation and identity
+// ---------------------------------------------------------------------------
+
+/// Domain-separated SHA-256, length-prefixing both inputs so no two
+/// (domain, input) pairs can produce the same byte stream.
+///
+/// Replaces a hand-rolled mixing function that had no analysed collision or
+/// preimage resistance yet was used to derive private keys.
+fn kdf(domain: &str, input: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update((domain.len() as u64).to_le_bytes());
+    hasher.update(domain.as_bytes());
+    hasher.update((input.len() as u64).to_le_bytes());
+    hasher.update(input);
+    hasher.finalize().into()
+}
+
+/// A fresh identity from the operating system's CSPRNG.
+///
+/// The previous build derived its "random" key from the clock, the pid and a
+/// thread id, which is both guessable and different on every launch.
+pub fn random_secret_key() -> SecretKey {
+    SecretKey::generate(rand::rngs::OsRng)
+}
+
+pub fn secret_key_to_hex(key: &SecretKey) -> String {
+    HEXLOWER.encode(&key.to_bytes())
+}
+
+pub fn secret_key_from_hex(hex: &str) -> Option<SecretKey> {
+    let trimmed = hex.trim();
+    if trimmed.len() != 64 {
+        return None;
+    }
+    let bytes = HEXLOWER_PERMISSIVE.decode(trimmed.as_bytes()).ok()?;
+    let arr = <[u8; 32]>::try_from(bytes.as_slice()).ok()?;
+    Some(SecretKey::from_bytes(&arr))
+}
+
+/// Derives a key from a user-typed seed:
+/// - 64-char hex -> that exact 32-byte key
+/// - anything else -> a key derived from the seed text
+pub fn secret_key_from_seed(seed: &str) -> SecretKey {
+    let trimmed = seed.trim();
+    if let Some(key) = secret_key_from_hex(trimmed) {
+        return key;
+    }
+    SecretKey::from_bytes(&kdf("p2p-chat/identity/v2", trimmed.as_bytes()))
+}
+
+/// Picks the key to run as, given the Settings-tab seed and the key persisted
+/// in the config file.
+///
+/// Returns the key plus, when it had to be generated, its hex form for the
+/// caller to persist - otherwise the user's identity would change on every
+/// launch and nobody's contact list would keep working.
+pub fn resolve_identity(seed: &str, stored_hex: &str) -> (SecretKey, Option<String>) {
+    if !seed.trim().is_empty() {
+        return (secret_key_from_seed(seed), None);
+    }
+    if let Some(key) = secret_key_from_hex(stored_hex) {
+        return (key, None);
+    }
+    let key = random_secret_key();
+    let hex = secret_key_to_hex(&key);
+    (key, Some(hex))
+}
+
+// ---------------------------------------------------------------------------
+// Rooms
+// ---------------------------------------------------------------------------
+
+/// The room name as shown to the user: trimmed, length-capped, never empty.
+pub fn normalize_room(room: &str) -> String {
+    let trimmed = room.trim();
+    let trimmed = if trimmed.is_empty() { DEFAULT_ROOM } else { trimmed };
+    sanitize_line(trimmed, MAX_ROOM_CHARS)
+}
+
+/// The name a room is *matched* by. Folded to lower case so "global",
+/// "Global" and " Global " are one room instead of three silently separate
+/// ones that look identical in the UI.
+fn room_key(room: &str) -> String {
+    normalize_room(room).to_lowercase()
+}
+
+pub fn topic_id_from_room(room: &str) -> TopicId {
+    TopicId::from_bytes(kdf("p2p-chat/topic/v2", room_key(room).as_bytes()))
+}
+
+/// The room's rendezvous keypair: derivable from the room name alone, so
+/// every client can both sign and find the room's discovery record.
+///
+/// Nobody ever *runs* a node under this key - it is only an address in
+/// `n0`'s pkarr store where clients leave their real node ids for newcomers
+/// to dial. The previous build ran a whole second endpoint under it on every
+/// client, which gave 30 machines one shared node id and broke gossip
+/// membership, QUIC path validation and the discovery record all at once.
+pub(crate) fn room_rendezvous_key(room: &str) -> SecretKey {
+    SecretKey::from_bytes(&kdf("p2p-chat/rendezvous/v2", room_key(room).as_bytes()))
+}
+
+pub fn rendezvous_node_id(room: &str) -> NodeId {
+    room_rendezvous_key(room).public()
+}
+
+// ---------------------------------------------------------------------------
+// Invite tickets
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Ticket {
+    #[serde(default = "ticket_version")]
+    v: u8,
+    topic: TopicId,
+    room: String,
+    /// Optional direct bootstrap addresses. Normally empty: the room's
+    /// rendezvous record is enough, and addresses go stale.
+    #[serde(default)]
+    peers: Vec<NodeAddr>,
+}
+
+fn ticket_version() -> u8 {
+    PROTOCOL_VERSION
+}
+
+impl Ticket {
+    fn encode(&self) -> Result<String> {
+        let json = serde_json::to_vec(self)?;
+        Ok(format!("{TICKET_PREFIX}{}", BASE32_NOPAD.encode(&json)))
+    }
+
+    fn decode(input: &str) -> Result<Self> {
+        let trimmed = input.trim();
+        if trimmed.len() > MAX_TICKET_CHARS {
+            bail!("Invite ticket is implausibly long");
+        }
+        let raw = trimmed.strip_prefix(TICKET_PREFIX).unwrap_or(trimmed);
+        let bytes = BASE32_NOPAD
+            .decode(raw.to_ascii_uppercase().as_bytes())
+            .context("Invalid invite ticket encoding")?;
+        let mut ticket: Self =
+            serde_json::from_slice(&bytes).context("Invalid invite ticket payload")?;
+        ticket.room = normalize_room(&ticket.room);
+        // A ticket is attacker-supplied: cap what it can make us dial.
+        ticket.peers.truncate(MAX_TICKET_PEERS);
+        if ticket.topic != topic_id_from_room(&ticket.room) {
+            bail!("Invite ticket's topic does not match its room");
+        }
+        Ok(ticket)
+    }
+}
+
+/// The room's invite code.
+///
+/// Deterministic on purpose: everything in it derives from the room name, so
+/// one room always yields one code and a code already shared keeps working
+/// across restarts.
+pub fn invite_ticket_for_room(room: &str) -> String {
+    let room = normalize_room(room);
+    let ticket = Ticket {
+        v: PROTOCOL_VERSION,
+        topic: topic_id_from_room(&room),
+        room,
+        peers: Vec::new(),
+    };
+    ticket.encode().unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// Wire format
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum WireKind {
+    /// "I am here" - presence, sent on a timer and on profile edits.
+    Announce,
+    /// "I am here, who else is?" - sent once on joining a room.
+    ///
+    /// Carries presence exactly like [`WireKind::Announce`], and in addition
+    /// asks everyone who receives it to announce themselves back. Without it
+    /// a newcomer only learns about a peer when that peer's next heartbeat
+    /// comes round, which in a thirty-person room meant the participant list
+    /// took minutes to fill in.
+    Hello,
+    Chat(String),
+    /// "I missed one of your messages, please send it again."
+    ///
+    /// gossip is best-effort: plumtree pushes eagerly along a spanning tree
+    /// and repairs with IHave/Graft, but a message can still be lost while
+    /// the tree is reshaping - which in a chat means a line nobody ever
+    /// sees. Sequence numbers make that detectable, and this asks the author
+    /// for the exact message that is missing.
+    ///
+    /// Deliberately a targeted request rather than the author re-sending
+    /// everything: re-broadcasting a message that peers already hold makes
+    /// them prune us from their broadcast tree, so repairs have to be rare.
+    Resend {
+        /// Hex node id of the author being asked.
+        author: String,
+        /// The author run the sequence number belongs to.
+        session: u64,
+        seq: u64,
+    },
+    /// Sent on a clean exit so everyone can drop the peer immediately rather
+    /// than waiting out [`PEER_TIMEOUT`].
+    Leave,
+}
+
+/// A signed gossip payload.
+///
+/// `from` used to be taken on trust, which let any participant post under
+/// anyone else's node id and nickname. iroh-gossip cannot help here: its
+/// `delivered_from` names the neighbour that forwarded a message, not its
+/// author. So the author signs, and [`verify`] rejects anything whose
+/// signature does not match the `from` it claims.
+#[derive(Debug, Serialize, Deserialize)]
+struct Envelope {
+    v: u8,
+    /// Author's node id, hex-encoded.
+    from: String,
+    /// Author's clock in milliseconds since the Unix epoch, used only to
+    /// bound replay.
+    ts: u64,
+    /// Identifies this run of the author's client. Sequence numbers restart
+    /// from zero whenever someone relaunches the app or changes room, so they
+    /// are only comparable within one session.
+    #[serde(default)]
+    session: u64,
+    /// Position in the author's stream of chat messages, counted per
+    /// session. On a chat message this is its own number; on a presence
+    /// message it is the highest the author has sent, which is how a
+    /// receiver notices it is missing the *last* thing somebody said - a gap
+    /// with no later message to reveal it.
+    #[serde(default)]
+    seq: u64,
+    nickname: String,
+    #[serde(default = "default_nick_color")]
+    nick_color: u32,
+    kind: WireKind,
+    /// Base32 ed25519 signature over [`signing_input`].
+    sig: String,
+}
+
+fn default_nick_color() -> u32 {
+    PeerVisual::default().nick_color
+}
+
+fn push_field(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+/// Everything the signature covers, laid out unambiguously.
+struct Signed<'a> {
+    topic: &'a TopicId,
+    v: u8,
+    from: &'a str,
+    ts: u64,
+    session: u64,
+    seq: u64,
+    nickname: &'a str,
+    nick_color: u32,
+    kind: &'a WireKind,
+}
+
+/// The exact bytes covered by a message's signature.
+///
+/// Built by hand rather than from the serialized JSON, so verification never
+/// depends on re-serializing to byte-identical output. The topic is mixed in
+/// so a message captured in one room cannot be replayed into another.
+fn signing_input(m: &Signed<'_>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(160);
+    out.extend_from_slice(b"p2p-chat/msg/v2");
+    push_field(&mut out, m.topic.as_bytes());
+    out.push(m.v);
+    push_field(&mut out, m.from.as_bytes());
+    out.extend_from_slice(&m.ts.to_le_bytes());
+    out.extend_from_slice(&m.session.to_le_bytes());
+    out.extend_from_slice(&m.seq.to_le_bytes());
+    push_field(&mut out, m.nickname.as_bytes());
+    out.extend_from_slice(&m.nick_color.to_le_bytes());
+    match m.kind {
+        WireKind::Announce => out.push(0),
+        WireKind::Chat(text) => {
+            out.push(1);
+            push_field(&mut out, text.as_bytes());
+        }
+        WireKind::Leave => out.push(2),
+        WireKind::Hello => out.push(3),
+        WireKind::Resend {
+            author,
+            session,
+            seq,
+        } => {
+            out.push(4);
+            push_field(&mut out, author.as_bytes());
+            out.extend_from_slice(&session.to_le_bytes());
+            out.extend_from_slice(&seq.to_le_bytes());
+        }
+    }
+    out
+}
+/// Opt-in diagnostics for the join path, enabled with `P2P_CHAT_DEBUG=1`.
+///
+/// The rendezvous lookup and the overlay's shape are only observable against
+/// a real network, so they have to stay inspectable in a shipped build.
+pub fn trace(message: impl FnOnce() -> String) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("P2P_CHAT_DEBUG").is_some()) {
+        eprintln!("[p2p-chat] {}", message());
+    }
+}
+
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Collapses control characters to spaces and caps the length.
+///
+/// Applied to every nickname and message body before it reaches the UI: a
+/// peer must not be able to smuggle newlines or terminal control codes into
+/// someone else's chat log, nor push a megabyte of text at the renderer.
+pub fn sanitize_line(text: &str, max_chars: usize) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(max_chars)
+        .collect();
+    cleaned.trim().to_string()
+}
+
+fn encode_message(
+    topic: &TopicId,
+    secret_key: &SecretKey,
+    profile: &Profile,
+    session: u64,
+    seq: u64,
+    kind: WireKind,
+) -> Result<Vec<u8>> {
+    let from = secret_key.public().to_string();
+    let ts = now_millis();
+    let nickname = sanitize_line(&profile.nickname, MAX_NICKNAME_CHARS);
+    let sig = secret_key.sign(&signing_input(&Signed {
+        topic,
+        v: PROTOCOL_VERSION,
+        from: &from,
+        ts,
+        session,
+        seq,
+        nickname: &nickname,
+        nick_color: profile.nick_color,
+        kind: &kind,
+    }));
+    let envelope = Envelope {
+        v: PROTOCOL_VERSION,
+        from,
+        ts,
+        session,
+        seq,
+        nickname,
+        nick_color: profile.nick_color,
+        kind,
+        sig: BASE32_NOPAD.encode(&sig.to_bytes()),
+    };
+    let bytes = serde_json::to_vec(&envelope)?;
+    if bytes.len() > MAX_GOSSIP_MESSAGE_SIZE {
+        bail!("Message is too large to send");
+    }
+    Ok(bytes)
+}
+
+/// Why a message was thrown away.
+///
+/// Two of these are worth telling the user about, because from the inside
+/// they are indistinguishable from "the app is broken": the client connects,
+/// the status line says it is online with direct peers, and yet the room
+/// looks empty and nothing anyone types arrives.
+#[derive(Debug, PartialEq, Eq)]
+enum Reject {
+    /// Unparseable, unsigned, forged or over a size limit. Ordinary
+    /// background noise on an open network, never reported.
+    Invalid,
+    /// The author speaks a different wire protocol - i.e. runs a different
+    /// build of the app. Carries their version.
+    Version(u8),
+    /// Properly signed, but timestamped far from our clock, so it falls
+    /// outside the replay window. One of the two clocks is wrong, and while
+    /// it is, messages are dropped in both directions. Carries the offset in
+    /// milliseconds.
+    Skew(u64),
+}
+
+/// A message whose signature checked out.
+struct Verified {
+    author: PublicKey,
+    nickname: String,
+    nick_color: u32,
+    session: u64,
+    seq: u64,
+    kind: WireKind,
+}
+
+/// Parses and authenticates one gossip payload.
+///
+/// Every rejection path here is reachable from the network, so none of them
+/// may panic or allocate without bound.
+///
+/// Refusals say why, so the two a user can actually act on - a clock that is
+/// wrong, and a peer running another build - do not pass unnoticed (see
+/// [`report_rejection`]).
+fn verify_message(topic: &TopicId, raw: &[u8]) -> Result<Verified, Reject> {
+    if raw.len() > MAX_GOSSIP_MESSAGE_SIZE {
+        return Err(Reject::Invalid);
+    }
+    let envelope: Envelope = serde_json::from_slice(raw).map_err(|_| Reject::Invalid)?;
+    if envelope.v != PROTOCOL_VERSION {
+        return Err(Reject::Version(envelope.v));
+    }
+    // Size checks before any crypto: cheap, and they bound the work a peer
+    // can make us do.
+    if envelope.nickname.chars().count() > MAX_NICKNAME_CHARS {
+        return Err(Reject::Invalid);
+    }
+    match &envelope.kind {
+        WireKind::Chat(text) if text.chars().count() > MAX_TEXT_CHARS => {
+            return Err(Reject::Invalid)
+        }
+        // A hex node id, nothing longer.
+        WireKind::Resend { author, .. } if author.len() != 64 => return Err(Reject::Invalid),
+        _ => {}
+    }
+
+    let author = PublicKey::from_str(&envelope.from).map_err(|_| Reject::Invalid)?;
+    let sig_bytes = BASE32_NOPAD
+        .decode(envelope.sig.as_bytes())
+        .map_err(|_| Reject::Invalid)?;
+    let sig_bytes = <[u8; 64]>::try_from(sig_bytes.as_slice()).map_err(|_| Reject::Invalid)?;
+    let signature = Signature::from_bytes(&sig_bytes);
+
+    author
+        .verify(
+            &signing_input(&Signed {
+                topic,
+                v: envelope.v,
+                from: &envelope.from,
+                ts: envelope.ts,
+                session: envelope.session,
+                seq: envelope.seq,
+                nickname: &envelope.nickname,
+                nick_color: envelope.nick_color,
+                kind: &envelope.kind,
+            }),
+            &signature,
+        )
+        .map_err(|_| Reject::Invalid)?;
+
+    // Checked after the signature, so a reported skew is one a real
+    // participant claimed rather than anything a stranger can inject.
+    let skew = now_millis().abs_diff(envelope.ts);
+    if skew > MAX_CLOCK_SKEW.as_millis() as u64 {
+        return Err(Reject::Skew(skew));
+    }
+
+    let kind = match envelope.kind {
+        WireKind::Chat(text) => WireKind::Chat(sanitize_line(&text, MAX_TEXT_CHARS)),
+        other => other,
+    };
+    Ok(Verified {
+        author,
+        nickname: sanitize_line(&envelope.nickname, MAX_NICKNAME_CHARS),
+        nick_color: envelope.nick_color,
+        session: envelope.session,
+        seq: envelope.seq,
+        kind,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Abuse limits
+// ---------------------------------------------------------------------------
+
+/// Remembers recent message digests so a peer cannot re-broadcast a message
+/// it captured (gossip's own de-duplication only spans its message cache).
+struct SeenCache {
+    set: HashSet<[u8; 32]>,
+    order: VecDeque<[u8; 32]>,
+}
+
+impl SeenCache {
+    fn new() -> Self {
+        Self {
+            set: HashSet::with_capacity(SEEN_CACHE_CAPACITY),
+            order: VecDeque::with_capacity(SEEN_CACHE_CAPACITY),
+        }
+    }
+
+    /// Records `raw` and returns whether it is new.
+    fn insert(&mut self, raw: &[u8]) -> bool {
+        let digest: [u8; 32] = Sha256::digest(raw).into();
+        if !self.set.insert(digest) {
+            return false;
+        }
+        self.order.push_back(digest);
+        if self.order.len() > SEEN_CACHE_CAPACITY {
+            if let Some(old) = self.order.pop_front() {
+                self.set.remove(&old);
+            }
+        }
+        true
+    }
+
+    fn clear(&mut self) {
+        self.set.clear();
+        self.order.clear();
+    }
+}
+
+/// Per-author token bucket. The local send limiter in the UI only restrains a
+/// well-behaved client; this is what keeps a flooding peer from filling the
+/// chat (and the event channel) for everyone.
+struct RateLimiter {
+    buckets: HashMap<PublicKey, (f64, Instant)>,
+}
+
+impl RateLimiter {
+    fn new() -> Self {
+        Self { buckets: HashMap::new() }
+    }
+
+    fn allow(&mut self, author: PublicKey, now: Instant) -> bool {
+        if self.buckets.len() > MAX_TRACKED_AUTHORS && !self.buckets.contains_key(&author) {
+            // Drop the least recently used bucket rather than growing without
+            // bound when faced with many freshly generated identities.
+            if let Some(oldest) = self
+                .buckets
+                .iter()
+                .min_by_key(|(_, (_, seen))| *seen)
+                .map(|(k, _)| *k)
+            {
+                self.buckets.remove(&oldest);
+            }
+        }
+        let (tokens, last) = self
+            .buckets
+            .entry(author)
+            .or_insert((INBOUND_BURST, now));
+        let elapsed = now.saturating_duration_since(*last).as_secs_f64();
+        *last = now;
+        *tokens = (*tokens + elapsed * INBOUND_REFILL_PER_SEC).min(INBOUND_BURST);
+        if *tokens < 1.0 {
+            return false;
+        }
+        *tokens -= 1.0;
+        true
+    }
+
+    fn clear(&mut self) {
+        self.buckets.clear();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reliable delivery
+// ---------------------------------------------------------------------------
+
+/// What to do with a chat message, given the author's sequence number.
+#[derive(Debug, PartialEq, Eq)]
+enum Delivery {
+    /// Show it.
+    Show,
+    /// Already shown - a duplicate or a replay.
+    Drop,
+}
+
+/// One message we are waiting for.
+#[derive(Debug)]
+struct Gap {
+    /// When the hole was first noticed, which starts the clock on both
+    /// asking for it and giving up on it.
+    noticed: Instant,
+    /// When we last asked for it, so a gap is chased a few times rather
+    /// than on every tick.
+    requested: Option<Instant>,
+}
+
+/// Tracks one author's chat stream, so a message that gossip dropped can be
+/// noticed and asked for.
+#[derive(Debug)]
+struct AuthorStream {
+    /// The author run these numbers belong to. A relaunch restarts the
+    /// counter, so a change here resets everything below.
+    session: u64,
+    /// Highest sequence number seen.
+    highest: u64,
+    /// Numbers below `highest` that never arrived.
+    missing: BTreeMap<u64, Gap>,
+}
+
+/// Spots gaps in each author's chat stream and remembers them until the
+/// message turns up or is written off.
+///
+/// This is also exact replay protection for chat, which the digest cache can
+/// only approximate: a message whose number has already been shown is
+/// dropped no matter how long ago it was, or how full the cache is.
+#[derive(Default)]
+struct DeliveryTracker {
+    streams: HashMap<PublicKey, AuthorStream>,
+}
+
+impl DeliveryTracker {
+    /// Records a chat message and says whether to show it.
+    fn accept(&mut self, author: PublicKey, session: u64, seq: u64, now: Instant) -> Delivery {
+        if self.streams.len() >= MAX_TRACKED_AUTHORS && !self.streams.contains_key(&author) {
+            // Bounded: a peer can mint identities, and each one would
+            // otherwise buy a permanent entry here.
+            if let Some(oldest) = self
+                .streams
+                .iter()
+                .min_by_key(|(_, s)| s.highest)
+                .map(|(k, _)| *k)
+            {
+                self.streams.remove(&oldest);
+            }
+        }
+
+        // A sender we have not heard from before: take this message as the
+        // baseline. Treating it as "already delivered" (which falling through
+        // to the comparison below does) would drop the first message anyone
+        // ever sends us, and joining mid-conversation must not make us chase
+        // every message sent before we arrived.
+        let stream = match self.streams.entry(author) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(AuthorStream {
+                    session,
+                    highest: seq,
+                    missing: BTreeMap::new(),
+                });
+                return Delivery::Show;
+            }
+            std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
+        };
+
+        if stream.session != session {
+            // The author restarted; its counter began again.
+            *stream = AuthorStream {
+                session,
+                highest: seq,
+                missing: BTreeMap::new(),
+            };
+            return Delivery::Show;
+        }
+
+        if seq > stream.highest {
+            // Everything between the last number we saw and this one is
+            // outstanding. Capped, so a peer claiming a huge jump cannot
+            // make us allocate a gap per number.
+            let first_gap = stream.highest + 1;
+            let gap_len = seq.saturating_sub(first_gap);
+            if gap_len <= MAX_TRACKED_GAPS as u64 {
+                for missing in first_gap..seq {
+                    stream.missing.insert(
+                        missing,
+                        Gap { noticed: now, requested: None },
+                    );
+                }
+            }
+            stream.highest = seq;
+            stream.missing.remove(&seq);
+            return Delivery::Show;
+        }
+
+        // At or below the high-water mark: only a message we are still
+        // waiting for is new.
+        if stream.missing.remove(&seq).is_some() {
+            Delivery::Show
+        } else {
+            Delivery::Drop
+        }
+    }
+
+    /// Records that an author says it has sent up to `seq`, without
+    /// delivering anything.
+    ///
+    /// Carried on every presence message, which is what makes the *last*
+    /// message somebody sent recoverable: a trailing loss leaves no later
+    /// message to expose the hole, so without this it would simply never be
+    /// seen by that one person.
+    fn note_high_water(&mut self, author: PublicKey, session: u64, seq: u64, now: Instant) {
+        let Some(stream) = self.streams.get_mut(&author) else {
+            // First contact: take their position as the baseline rather than
+            // asking for everything said before we arrived.
+            return;
+        };
+        if stream.session != session {
+            *stream = AuthorStream { session, highest: seq, missing: BTreeMap::new() };
+            return;
+        }
+        if seq <= stream.highest {
+            return;
+        }
+        let first_gap = stream.highest + 1;
+        if seq.saturating_sub(first_gap) < MAX_TRACKED_GAPS as u64 {
+            for missing in first_gap..=seq {
+                stream
+                    .missing
+                    .entry(missing)
+                    .or_insert(Gap { noticed: now, requested: None });
+            }
+        }
+        stream.highest = seq;
+    }
+
+    fn forget(&mut self, author: &PublicKey) {
+        self.streams.remove(author);
+    }
+
+    /// Gaps worth chasing now, as `(author, session, seq)`, marking each one
+    /// as asked for.
+    fn due_repairs(&mut self, now: Instant) -> Vec<(PublicKey, u64, u64)> {
+        let mut due = Vec::new();
+        for (author, stream) in self.streams.iter_mut() {
+            for (seq, gap) in stream.missing.iter_mut() {
+                let waited = now.saturating_duration_since(gap.noticed);
+                // Give gossip's own IHave/Graft repair a moment first: most
+                // "gaps" are just messages arriving out of order.
+                if waited < REPAIR_REQUEST_DELAY || waited >= REPAIR_GIVE_UP {
+                    continue;
+                }
+                // Ask a few times over the gap's life, not on every tick.
+                if gap
+                    .requested
+                    .is_some_and(|t| now.saturating_duration_since(t) < REPAIR_RETRY_INTERVAL)
+                {
+                    continue;
+                }
+                gap.requested = Some(now);
+                due.push((*author, stream.session, *seq));
+                if due.len() >= MAX_REPAIR_REQUESTS_PER_ROUND {
+                    return due;
+                }
+            }
+        }
+        due
+    }
+
+    /// Drops gaps nobody is going to fill, returning their authors so the
+    /// chat can admit a message was lost rather than silently omitting it.
+    /// Drops gaps nobody is going to fill, returning how many were written
+    /// off per author - so the chat can admit a message was lost rather than
+    /// silently omitting it, with one notice per author rather than per
+    /// message.
+    fn abandon_stale(&mut self, now: Instant) -> Vec<(PublicKey, usize)> {
+        let mut lost = Vec::new();
+        for (author, stream) in self.streams.iter_mut() {
+            let stale: Vec<u64> = stream
+                .missing
+                .iter()
+                .filter(|(_, gap)| now.saturating_duration_since(gap.noticed) >= REPAIR_GIVE_UP)
+                .map(|(seq, _)| *seq)
+                .collect();
+            if stale.is_empty() {
+                continue;
+            }
+            for seq in &stale {
+                stream.missing.remove(seq);
+            }
+            lost.push((*author, stale.len()));
+        }
+        lost
+    }
+
+    fn clear(&mut self) {
+        self.streams.clear();
+    }
+}
+
+/// The last few messages we sent, kept so we can answer a
+/// [`WireKind::Resend`] with the original signed bytes.
+///
+/// Re-signing would produce a different message - and a different gossip
+/// message id - so the repair has to replay exactly what went out.
+#[derive(Default)]
+struct SentHistory {
+    messages: VecDeque<(u64, Vec<u8>)>,
+}
+
+impl SentHistory {
+    fn remember(&mut self, seq: u64, bytes: Vec<u8>) {
+        self.messages.push_back((seq, bytes));
+        while self.messages.len() > SENT_HISTORY_LEN {
+            self.messages.pop_front();
+        }
+    }
+
+    fn get(&self, seq: u64) -> Option<&Vec<u8>> {
+        self.messages
+            .iter()
+            .find(|(s, _)| *s == seq)
+            .map(|(_, bytes)| bytes)
+    }
+
+    fn clear(&mut self) {
+        self.messages.clear();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Presence
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct PeerState {
+    nickname: Option<String>,
+    last_seen: Instant,
+    /// Whether this peer is one of our direct gossip neighbours. Neighbours
+    /// are kept even if they have not announced yet, and are never timed out.
+    neighbor: bool,
+}
+
+/// The participant list.
+///
+/// The previous build only ever removed a peer on `NeighborDown`, which
+/// gossip raises for the handful of direct neighbours and nobody else - so in
+/// a 30-person room the list grew monotonically and never lost anyone.
+/// Presence is now driven by heartbeats plus a timeout.
+#[derive(Default)]
+struct PeerBook {
+    peers: BTreeMap<PublicKey, PeerState>,
+    dirty: bool,
+}
+
+impl PeerBook {
+    fn seen(&mut self, id: PublicKey, nickname: Option<String>, now: Instant) {
+        match self.peers.get_mut(&id) {
+            Some(state) => {
+                state.last_seen = now;
+                if let Some(nick) = nickname {
+                    let nick = (!nick.is_empty()).then_some(nick);
+                    if state.nickname != nick {
+                        state.nickname = nick;
+                        self.dirty = true;
+                    }
+                }
+            }
+            None => {
+                self.peers.insert(
+                    id,
+                    PeerState {
+                        nickname: nickname.filter(|n| !n.is_empty()),
+                        last_seen: now,
+                        neighbor: false,
+                    },
+                );
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn set_neighbor(&mut self, id: PublicKey, neighbor: bool, now: Instant) {
+        if neighbor {
+            self.seen(id, None, now);
+        }
+        if let Some(state) = self.peers.get_mut(&id) {
+            state.neighbor = neighbor;
+            if neighbor {
+                state.last_seen = now;
+            }
+        }
+    }
+
+    fn remove(&mut self, id: &PublicKey) -> Option<PeerState> {
+        let removed = self.peers.remove(id);
+        if removed.is_some() {
+            self.dirty = true;
+        }
+        removed
+    }
+
+    /// Drops peers that have gone quiet. Returns their labels, for the "left
+    /// the room" notices.
+    fn prune(&mut self, now: Instant) -> Vec<String> {
+        let stale: Vec<PublicKey> = self
+            .peers
+            .iter()
+            .filter(|(_, s)| !s.neighbor && now.saturating_duration_since(s.last_seen) > PEER_TIMEOUT)
+            .map(|(id, _)| *id)
+            .collect();
+        stale
+            .into_iter()
+            .filter_map(|id| {
+                let state = self.peers.remove(&id)?;
+                self.dirty = true;
+                Some(label_for(&id, state.nickname.as_deref()))
+            })
+            .collect()
+    }
+
+    fn label(&self, id: &PublicKey) -> String {
+        label_for(id, self.peers.get(id).and_then(|s| s.nickname.as_deref()))
+    }
+
+    fn contains(&self, id: &PublicKey) -> bool {
+        self.peers.contains_key(id)
+    }
+
+    fn len(&self) -> usize {
+        self.peers.len()
+    }
+
+    fn ids(&self) -> Vec<PublicKey> {
+        self.peers.keys().copied().collect()
+    }
+
+    fn is_neighbor(&self, id: &PublicKey) -> bool {
+        self.peers.get(id).is_some_and(|s| s.neighbor)
+    }
+
+    /// Peers we know are in the room but have no direct link to.
+    fn non_neighbors(&self) -> Vec<PublicKey> {
+        self.peers
+            .iter()
+            .filter(|(_, s)| !s.neighbor)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Whether the overlay has room to grow: we are short of our target
+    /// number of direct links *and* we know of somebody to link to.
+    ///
+    /// This is the signal that the room may still be split - a component
+    /// that is internally connected but short of neighbours is exactly what
+    /// a partition looks like from the inside. A small room where everyone is
+    /// already a direct neighbour is not thin, however few links that is.
+    fn overlay_is_thin(&self) -> bool {
+        self.neighbor_count() < DESIRED_NEIGHBORS && !self.non_neighbors().is_empty()
+    }
+
+    fn neighbor_count(&self) -> usize {
+        self.peers.values().filter(|s| s.neighbor).count()
+    }
+
+    fn snapshot(&self) -> Vec<PeerSnapshot> {
+        self.peers
+            .iter()
+            .map(|(id, state)| PeerSnapshot {
+                node_id: id.to_string(),
+                nickname: state.nickname.clone(),
+            })
+            .collect()
+    }
+
+    fn clear(&mut self) {
+        if !self.peers.is_empty() {
+            self.dirty = true;
+        }
+        self.peers.clear();
+    }
+}
+
+fn label_for(id: &PublicKey, nickname: Option<&str>) -> String {
+    match nickname {
+        Some(n) if !n.trim().is_empty() => n.to_string(),
+        _ => short_id(&id.to_string()),
+    }
+}
+
+pub fn short_id(id: &str) -> String {
+    if id.len() <= 12 {
+        id.to_string()
+    } else {
+        format!("{}...{}", &id[..6], &id[id.len() - 4..])
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rendezvous: publishing and resolving the room's peer list
+// ---------------------------------------------------------------------------
+
+/// Node ids that are currently advertised for a room, newline-free and short
+/// enough for a pkarr `user-data` record.
+fn encode_peer_list(ids: &[PublicKey]) -> Option<UserData> {
+    let mut payload = String::new();
+    for id in ids {
+        let text = id.to_string();
+        // 245 bytes of user-data holds three 64-char ids plus separators.
+        if payload.len() + text.len() + 1 > UserData::MAX_LENGTH {
+            break;
+        }
+        if !payload.is_empty() {
+            payload.push(',');
+        }
+        payload.push_str(&text);
+    }
+    UserData::from_str(&payload).ok().filter(|_| !payload.is_empty())
+}
+
+fn decode_peer_list(data: &str) -> Vec<PublicKey> {
+    data.split(',')
+        .filter_map(|part| PublicKey::from_str(part.trim()).ok())
+        .take(PUBLISHER_SLOTS * 2)
+        .collect()
+}
+
+/// Reads the room's rendezvous record and returns the real node ids left
+/// there by clients already in the room.
+///
+/// An empty result covers both "no record" (the usual answer for a room
+/// nobody has used yet, which the relay reports as a 404) and a relay that
+/// refused the request. The caller cannot tell those apart, which is why a
+/// record is only ever added to rather than replaced - see
+/// [`Rendezvous::update`].
+async fn resolve_room_peers(endpoint: &Endpoint, room: &str) -> Vec<PublicKey> {
+    let room_id = rendezvous_node_id(room);
+    let resolver = PkarrResolver::n0_dns();
+    let Some(mut stream) = resolver.resolve(endpoint.clone(), room_id) else {
+        return Vec::new();
+    };
+    match stream.next().await {
+        Some(Ok(item)) => {
+            let peers = item
+                .user_data()
+                .map(|data| decode_peer_list(data.as_ref()))
+                .unwrap_or_default();
+            trace(|| format!("resolved {} peer(s) for room {room}", peers.len()));
+            peers
+        }
+        Some(Err(err)) => {
+            trace(|| format!("room {room} lookup failed: {err:#}"));
+            Vec::new()
+        }
+        None => Vec::new(),
+    }
+}
+
+/// What to do about the room's rendezvous record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Advertise {
+    /// We hold one of the [`PUBLISHER_SLOTS`] by ranking, so we write the
+    /// record naming the room's lowest node ids.
+    Ranked,
+    /// Nothing reachable is named in the record, so we name ourselves.
+    Fallback,
+    /// Leave the record alone.
+    Hold,
+}
+
+/// Decides whether to write the room's rendezvous record.
+///
+/// `record` is what the last lookup found, or `None` while no lookup has come
+/// back yet - a distinction that matters more than it looks: the old build
+/// published as soon as it had no neighbours, which on a fresh client meant
+/// *before* its first lookup returned. So the first thing every newcomer did
+/// was replace the room's bootstrap peers with its own, not-yet-connected id,
+/// which locked it - and everyone who arrived after it - out of the room
+/// until a rightful publisher happened to rewrite the record. That is the
+/// "sometimes it just never connects" case, and it was self-inflicted.
+fn advertise_mode(
+    own: PublicKey,
+    neighbors: usize,
+    record: Option<&[PublicKey]>,
+    isolated_for: Duration,
+) -> Advertise {
+    if neighbors > 0 {
+        return Advertise::Ranked;
+    }
+    let Some(record) = record else {
+        // We do not know what the record says yet. Dialling is already under
+        // way; wait for the answer rather than overwriting it blind.
+        return Advertise::Hold;
+    };
+    if !record.iter().any(|id| *id != own) {
+        // Empty, or naming nobody but us: we are the first one here.
+        return Advertise::Fallback;
+    }
+    // It names other people and we have not reached any of them. They are
+    // more likely to be right than we are, so give the dials time to land -
+    // but if the record is still no use to us after that, the peers it names
+    // are gone and the room needs a way in.
+    if isolated_for >= ISOLATED_TAKEOVER {
+        Advertise::Fallback
+    } else {
+        Advertise::Hold
+    }
+}
+
+/// Decides which peers advertise the room, and keeps our publisher alive only
+/// while we are one of them.
+///
+/// The slots go to the lowest node ids known in the room. That is a stable,
+/// agreed-on choice every client computes locally, so roughly
+/// [`PUBLISHER_SLOTS`] clients write the record instead of all thirty, and
+/// when a publisher leaves the next-lowest id takes over on its own.
+struct Rendezvous {
+    room: String,
+    publisher: Option<PkarrPublisher>,
+    published: Option<UserData>,
+    last_published: Option<Instant>,
+}
+
+impl Rendezvous {
+    fn new(room: &str) -> Self {
+        Self {
+            room: room.to_string(),
+            publisher: None,
+            published: None,
+            last_published: None,
+        }
+    }
+
+    fn update(
+        &mut self,
+        own_id: PublicKey,
+        peers: &[PublicKey],
+        mode: Advertise,
+        carry: &[PublicKey],
+    ) {
+        let candidates = match mode {
+            // Somebody else's record is doing the job - or we do not yet know
+            // what it says. Either way, leave it as it is; a publisher we
+            // already have keeps republishing what it last wrote.
+            Advertise::Hold => return,
+            Advertise::Fallback => {
+                // Nothing reachable is named in the record, so the room has
+                // to be findable through us or not at all.
+                //
+                // Still carries whatever the record last named. Replacing it
+                // with nothing but our own id deleted the room's only
+                // bootstrap peers, and because the rightful publishers
+                // rewrite the record only when their own view of it changes,
+                // it stayed deleted until one of them republished on its own
+                // five-minute timer - so one client that could not connect
+                // stopped everyone else from connecting too. Carried ids are
+                // not authenticated, but anyone who knows the room name can
+                // write this record anyway, so keeping them grants nothing
+                // that was not already possible.
+                let mut rest: Vec<PublicKey> = peers.iter().chain(carry).copied().collect();
+                rest.sort_by_key(|k| *k.as_bytes());
+                rest.dedup();
+                let mut candidates = vec![own_id];
+                candidates.extend(rest.into_iter().filter(|id| *id != own_id));
+                candidates.truncate(PUBLISHER_SLOTS);
+                candidates
+            }
+            Advertise::Ranked => {
+                let mut candidates: Vec<PublicKey> = peers.to_vec();
+                candidates.push(own_id);
+                candidates.sort_by_key(|k| *k.as_bytes());
+                candidates.dedup();
+                candidates.truncate(PUBLISHER_SLOTS);
+                // Publish only while we hold one of the slots.
+                if !candidates.contains(&own_id) {
+                    self.publisher = None;
+                    self.published = None;
+                    return;
+                }
+                candidates
+            }
+        };
+
+        let Some(payload) = encode_peer_list(&candidates) else {
+            return;
+        };
+        if self.published.as_ref() == Some(&payload) && self.publisher.is_some() {
+            return;
+        }
+        // Rate-floor the writes. The membership that decides this payload
+        // churns while a room is filling up, and thirty clients each
+        // rewriting the same pkarr key on every change is a lot of traffic
+        // aimed at one record. A skipped change is not lost: the payload is
+        // recomputed on the next peer change or bootstrap tick.
+        if self.published.is_some()
+            && self
+                .last_published
+                .is_some_and(|t| t.elapsed() < RENDEZVOUS_UPDATE_DEBOUNCE)
+        {
+            return;
+        }
+        trace(|| {
+            format!(
+                "publishing room {} record with {} peer(s)",
+                self.room,
+                decode_peer_list(payload.as_ref()).len()
+            )
+        });
+        let publisher = self
+            .publisher
+            .get_or_insert_with(|| PkarrPublisher::n0_dns(room_rendezvous_key(&self.room)));
+        publisher.update_node_data(
+            &NodeData::new(None, Default::default()).with_user_data(Some(payload.clone())),
+        );
+        self.published = Some(payload);
+        self.last_published = Some(Instant::now());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Node and topic lifecycle
+// ---------------------------------------------------------------------------
+
+struct ActiveNode {
+    endpoint: Endpoint,
+    gossip: Gossip,
+    router: Router,
+    node_id: String,
+}
+
+struct ActiveTopic {
+    topic_id: TopicId,
+    room: String,
+    sender: GossipSender,
+    receiver: GossipReceiver,
+}
+
+fn emit(evt_tx: &mpsc::Sender<NetEvent>, notify: &Notify, event: NetEvent) {
+    let _ = evt_tx.send(event);
+    notify();
+}
+
+async fn bind_node(secret_key: SecretKey) -> Result<ActiveNode> {
+    let endpoint = Endpoint::builder()
+        .secret_key(secret_key)
+        // Publishes our own record, and resolves other people's through the
+        // n0 DNS server.
+        .discovery_n0()
+        // ...and resolves them through the pkarr relay as well, concurrently.
+        //
+        // DNS answers are cached, negative ones included: a node id looked up
+        // in the moments before its owner published - which is exactly what
+        // gossip does when somebody who just opened the app is dialled -
+        // stays unresolvable on that resolver until the negative entry
+        // expires, however long ago the record really appeared. Asking the
+        // relay directly has no such cache in front of it, and whichever
+        // answer arrives first wins.
+        .add_discovery(|_| Some(PkarrResolver::n0_dns()))
+        .relay_mode(RelayMode::Default)
+        .bind()
+        .await
+        .context("Failed to bind iroh endpoint")?;
+
+    let node_id = endpoint.node_id().to_string();
+    let gossip = Gossip::builder()
+        .max_message_size(MAX_GOSSIP_MESSAGE_SIZE)
+        .membership_config(membership_config())
+        .broadcast_config(broadcast_config())
+        .spawn(endpoint.clone())
+        .await
+        .context("Failed to start gossip")?;
+
+    let router = Router::builder(endpoint.clone())
+        .accept(GOSSIP_ALPN, gossip.clone())
+        .spawn();
+
+    Ok(ActiveNode {
+        endpoint,
+        gossip,
+        router,
+        node_id,
+    })
+}
+
+/// HyParView tuning for a room of a few dozen people spread over the
+/// internet.
+fn membership_config() -> HyparviewConfig {
+    HyparviewConfig {
+        // Deliberately more than the DESIRED_NEIGHBORS we dial for. The
+        // slack is what stops an inbound join from evicting an existing
+        // neighbour, and eviction during a join storm is what splits a room
+        // that everyone entered at once into separate components.
+        active_view_capacity: DESIRED_NEIGHBORS + 3,
+        // The default (30) is exactly a full room, leaving no spare contacts
+        // to heal with.
+        passive_view_capacity: 64,
+        // The default 500ms assumes a LAN. A first connection to a peer we
+        // have never talked to has to go through discovery, a relay and
+        // usually hole punching; half a second times it out before it can
+        // possibly succeed, so neighbour requests were failing on the
+        // internet by design.
+        neighbor_request_timeout: Duration::from_secs(10),
+        // Exchange contacts far more often than the default 60s. Contact
+        // exchange is how a node that joined through a busy bootstrap peer
+        // finds anyone else, and at the default rate a thirty-person room
+        // took minutes to knit together.
+        shuffle_interval: Duration::from_secs(10),
+        ..Default::default()
+    }
+}
+
+/// Plumtree tuning. Relayed round trips are an order of magnitude slower than
+/// the LAN-ish defaults assume, so the repair timeouts and the message cache
+/// both need more room.
+fn broadcast_config() -> PlumtreeConfig {
+    let defaults = PlumtreeConfig::default();
+    PlumtreeConfig {
+        graft_timeout_1: Duration::from_millis(1200),
+        graft_timeout_2: Duration::from_millis(400),
+        message_cache_retention: Duration::from_secs(120),
+        message_id_retention: Duration::from_secs(300),
+        ..defaults
+    }
+}
+
+fn subscribe_topic(node: &ActiveNode, room: &str, bootstrap: Vec<NodeId>) -> ActiveTopic {
+    let topic_id = topic_id_from_room(room);
+    let own = node.endpoint.node_id();
+    let opts = JoinOptions::with_bootstrap(bootstrap.into_iter().filter(|id| *id != own));
+    let (sender, receiver) = node.gossip.subscribe_with_opts(topic_id, opts).split();
+    ActiveTopic {
+        topic_id,
+        room: room.to_string(),
+        sender,
+        receiver,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The network task
+// ---------------------------------------------------------------------------
+
+/// Spawns the background Tokio runtime.
+///
+/// Returns the command sender, the event receiver, and a channel that is
+/// closed once the network task has finished - which lets the UI wait, very
+/// briefly, for the "leaving" announcement to go out on exit.
+pub fn start_network(
+    notify: Notify,
+    secret_key: SecretKey,
+    initial_room: String,
+    initial_profile: Profile,
+) -> (
+    tokio_mpsc::UnboundedSender<NetCommand>,
+    mpsc::Receiver<NetEvent>,
+    mpsc::Receiver<()>,
+) {
+    let (cmd_tx, cmd_rx) = tokio_mpsc::unbounded_channel();
+    let (evt_tx, evt_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+
+    std::thread::spawn(move || {
+        // Dropped when this thread ends, which is what the UI waits on.
+        let _done = done_tx;
+        let rt = match tokio::runtime::Builder::new_multi_thread()
+            // Two workers is plenty for one endpoint and one gossip swarm,
+            // and keeps a chat window from spawning a thread per core.
+            .worker_threads(2)
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(err) => {
+                let _ = evt_tx.send(NetEvent::SystemMessage(format!(
+                    "Failed to start async runtime: {err}"
+                )));
+                notify();
+                return;
+            }
+        };
+
+        rt.block_on(network_loop(
+            notify,
+            cmd_rx,
+            evt_tx,
+            secret_key,
+            initial_room,
+            initial_profile,
+        ));
+    });
+
+    (cmd_tx, evt_rx, done_rx)
+}
+
+/// What woke the network loop up.
+enum Tick {
+    Cmd(NetCommand),
+    Gossip(Event),
+    GossipEnded,
+    Heartbeat,
+    Prune,
+    Bootstrap,
+    /// A background rendezvous lookup came back.
+    RoomPeers(RoomLookup),
+    Repair,
+    RelayChanged,
+}
+
+
+async fn next_gossip_event(
+    topic: &mut Option<ActiveTopic>,
+) -> Option<Result<Event, iroh_gossip::net::Error>> {
+    match topic {
+        Some(t) => t.receiver.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn next_relay_change(node: &Option<ActiveNode>) {
+    match node {
+        Some(n) => {
+            let mut watcher = n.endpoint.home_relay();
+            let _ = watcher.updated().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+struct Session {
+    node: Option<ActiveNode>,
+    topic: Option<ActiveTopic>,
+    rendezvous: Option<Rendezvous>,
+    peers: PeerBook,
+    seen: SeenCache,
+    /// Gap detection for inbound chat (see [`DeliveryTracker`]).
+    delivery: DeliveryTracker,
+    /// Our own recent messages, for answering repair requests.
+    sent: SentHistory,
+    /// Identifies this run of ours, so our sequence numbers are only
+    /// compared against each other.
+    send_session: u64,
+    send_seq: u64,
+    limits: RateLimiter,
+    last_status: Option<(bool, String)>,
+    last_neighbor_announce: Option<Instant>,
+    last_broadcast_announce: Option<Instant>,
+    /// Whether we currently have no direct neighbours. Going from isolated to
+    /// connected is what triggers a `Hello`.
+    was_isolated: bool,
+    /// When the current room was subscribed to, for [`JOIN_SETTLE_WINDOW`].
+    joined_at: Instant,
+    profile: Profile,
+    /// When the endpoint was bound, and whether the user has been told that
+    /// no relay came up (see [`RELAY_WARNING_DELAY`]).
+    bound_at: Option<Instant>,
+    warned_no_relay: bool,
+    /// Whether an announcement was held back by the broadcast debounce and
+    /// still has to go out.
+    announce_pending: bool,
+    /// Where a background rendezvous lookup posts its answer.
+    lookup_tx: tokio_mpsc::UnboundedSender<RoomLookup>,
+    /// Whether a lookup is outstanding, so a tick cannot pile a second
+    /// request on top of one that is still running.
+    lookup_in_flight: bool,
+    /// What the room's rendezvous record last named, or `None` while no
+    /// lookup has answered yet. Both halves matter to [`advertise_mode`].
+    last_record: Option<Vec<PublicKey>>,
+    /// Since when we have had no direct neighbours, for [`ISOLATED_TAKEOVER`].
+    isolated_since: Option<Instant>,
+    /// When the user was last told about a dropped message, per cause (see
+    /// [`report_rejection`]).
+    last_version_notice: Option<Instant>,
+    last_skew_notice: Option<Instant>,
+}
+
+impl Session {
+    fn reset_room_state(&mut self) {
+        self.peers.clear();
+        self.seen.clear();
+        self.delivery.clear();
+        self.sent.clear();
+        // A new room is a new stream: restart the counter under a fresh
+        // session id so nobody compares it with the previous room's.
+        self.send_session = rand::random();
+        self.send_seq = 0;
+        self.limits.clear();
+        self.last_neighbor_announce = None;
+        self.last_broadcast_announce = None;
+        self.announce_pending = false;
+        self.was_isolated = true;
+        self.joined_at = Instant::now();
+        // A different room has a different rendezvous record.
+        self.last_record = None;
+        self.isolated_since = Some(Instant::now());
+    }
+    /// Re-evaluates whether we should be advertising this room, and with
+    /// which peers.
+    ///
+    /// Idempotent and cheap - it only touches the publisher when the payload
+    /// actually changes - so it can run on every peer-set change. It has to:
+    /// the decision depends on who is in the room, and running it only on the
+    /// slow bootstrap tick left the record naming a single node (whoever
+    /// happened to write last while nobody knew anybody), so every newcomer
+    /// piled onto one bootstrap peer.
+    ///
+    /// Only peers we have an authenticated announcement from are advertised.
+    /// Node ids read back out of the rendezvous record are not: anyone who
+    /// knows the room name can write that record, and re-publishing whatever
+    /// it contained would let them fill it with ids that go nowhere.
+    fn refresh_rendezvous(&mut self) {
+        let Some(own) = self.node.as_ref().map(|n| n.endpoint.node_id()) else { return };
+        let known = self.peers.ids();
+        let mode = advertise_mode(
+            own,
+            self.peers.neighbor_count(),
+            self.last_record.as_deref(),
+            self.isolated_since.map_or(Duration::ZERO, |t| t.elapsed()),
+        );
+        let carry = self.last_record.as_deref().unwrap_or_default();
+        if let Some(rendezvous) = &mut self.rendezvous {
+            rendezvous.update(own, &known, mode, carry);
+        }
+    }
+
+
+    /// Cheap clones of what the async helpers need, so they never hold a
+    /// borrow of `self` across an `await` that also mutates it.
+    fn handles(&self) -> Option<(Endpoint, GossipSender, TopicId, String)> {
+        let node = self.node.as_ref()?;
+        let topic = self.topic.as_ref()?;
+        Some((
+            node.endpoint.clone(),
+            topic.sender.clone(),
+            topic.topic_id,
+            topic.room.clone(),
+        ))
+    }
+}
+
+async fn network_loop(
+    notify: Notify,
+    mut cmd_rx: tokio_mpsc::UnboundedReceiver<NetCommand>,
+    evt_tx: mpsc::Sender<NetEvent>,
+    secret_key: SecretKey,
+    initial_room: String,
+    initial_profile: Profile,
+) {
+    let mut secret_key = secret_key;
+    let (lookup_tx, mut lookup_rx) = tokio_mpsc::unbounded_channel();
+    let mut session = Session {
+        node: None,
+        topic: None,
+        rendezvous: None,
+        peers: PeerBook::default(),
+        seen: SeenCache::new(),
+        delivery: DeliveryTracker::default(),
+        sent: SentHistory::default(),
+        send_session: rand::random(),
+        send_seq: 0,
+        limits: RateLimiter::new(),
+        last_status: None,
+        last_neighbor_announce: None,
+        last_broadcast_announce: None,
+        was_isolated: true,
+        joined_at: Instant::now(),
+        profile: initial_profile,
+        bound_at: None,
+        warned_no_relay: false,
+        announce_pending: false,
+        lookup_tx,
+        lookup_in_flight: false,
+        last_record: None,
+        isolated_since: Some(Instant::now()),
+        last_version_notice: None,
+        last_skew_notice: None,
+    };
+
+    publish_status(&evt_tx, &notify, &mut session, false, "CONNECTING...");
+    start_session(
+        &evt_tx,
+        &notify,
+        &mut session,
+        secret_key.clone(),
+        &normalize_room(&initial_room),
+    )
+    .await;
+
+    let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
+    heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut repair = tokio::time::interval(REPAIR_INTERVAL);
+    repair.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut prune = tokio::time::interval(PRUNE_INTERVAL);
+    prune.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut bootstrap_period = BOOTSTRAP_RETRY_MIN;
+    let mut bootstrap =
+        tokio::time::interval_at(Instant::now() + bootstrap_period, bootstrap_period);
+    bootstrap.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    loop {
+        let tick = tokio::select! {
+            cmd = cmd_rx.recv() => match cmd {
+                Some(cmd) => Tick::Cmd(cmd),
+                None => break,
+            },
+            event = next_gossip_event(&mut session.topic) => match event {
+                Some(Ok(event)) => Tick::Gossip(event),
+                // A protocol error on a single message must not take the
+                // whole subscription down, which is what the old
+                // `while let Some(Ok(..))` receive loop did: one error and
+                // the client stopped receiving for the rest of its life.
+                Some(Err(_)) => continue,
+                None => Tick::GossipEnded,
+            },
+            lookup = lookup_rx.recv() => match lookup {
+                Some(lookup) => Tick::RoomPeers(lookup),
+                // The sender lives in `session`, so this cannot happen while
+                // the loop runs.
+                None => continue,
+            },
+            _ = heartbeat.tick() => Tick::Heartbeat,
+            _ = prune.tick() => Tick::Prune,
+            _ = repair.tick() => Tick::Repair,
+            _ = bootstrap.tick() => Tick::Bootstrap,
+            _ = next_relay_change(&session.node) => Tick::RelayChanged,
+        };
+
+        match tick {
+            Tick::Cmd(NetCommand::Shutdown) => break,
+            Tick::Cmd(cmd) => {
+                handle_command(&evt_tx, &notify, &mut session, &mut secret_key, cmd).await;
+            }
+            Tick::Gossip(event) => {
+                handle_gossip(&evt_tx, &notify, &mut session, &secret_key, event).await;
+            }
+            Tick::GossipEnded => {
+                // The subscription is gone (the gossip actor restarted, or
+                // every handle was dropped). Rejoin rather than going deaf.
+                let rejoin = session.topic.take().map(|old| old.room);
+                if let (Some(room), Some(node)) = (rejoin, session.node.as_ref()) {
+                    let peers = session.peers.ids();
+                    session.topic = Some(subscribe_topic(node, &room, peers));
+                    emit(
+                        &evt_tx,
+                        &notify,
+                        NetEvent::SystemMessage("Reconnecting to the room...".into()),
+                    );
+                }
+            }
+            Tick::Heartbeat => {
+                announce(&mut session, &secret_key, Reach::Everyone).await;
+            }
+            Tick::Repair => {
+                run_repairs(&evt_tx, &notify, &mut session, &secret_key).await;
+            }
+            Tick::Prune => {
+                let dropped = session.peers.prune(Instant::now());
+                // Several peers timing out together almost always means our
+                // own connectivity hiccuped, not that everyone left. Say it
+                // once rather than filling the chat with a departure notice
+                // per person (and another arrival notice each when they come
+                // back).
+                match dropped.len() {
+                    0 => {}
+                    1..=MAX_INDIVIDUAL_DEPARTURE_NOTICES => {
+                        for label in dropped {
+                            emit(
+                                &evt_tx,
+                                &notify,
+                                NetEvent::SystemMessage(format!("{label} left the room")),
+                            );
+                        }
+                    }
+                    n => emit(
+                        &evt_tx,
+                        &notify,
+                        NetEvent::SystemMessage(format!(
+                            "Lost contact with {n} peers - reconnecting..."
+                        )),
+                    ),
+                }
+            }
+            Tick::RoomPeers(lookup) => {
+                session.lookup_in_flight = false;
+                // Answers for a room we have since left are of no use, and
+                // dialling them would drag strangers into the room we are in
+                // now.
+                let current = session
+                    .topic
+                    .as_ref()
+                    .is_some_and(|t| room_key(&t.room) == room_key(&lookup.room));
+                if current {
+                    // A lookup that never answered says nothing about the
+                    // record, so it must not be taken for an empty one: that
+                    // is the difference between "we are the first one here"
+                    // and "we have no idea yet" (see [`advertise_mode`]).
+                    if lookup.answered {
+                        session.last_record = Some(lookup.peers.clone());
+                    }
+                    dial_room_peers(&mut session, lookup.peers);
+                }
+            }
+            Tick::Bootstrap => {
+                run_bootstrap(&mut session);
+                // Still nobody: widen the gap, up to BOOTSTRAP_RETRY_MAX.
+                if session.peers.neighbor_count() == 0 {
+                    let wanted =
+                        (bootstrap_period * 2).clamp(BOOTSTRAP_RETRY_MIN, BOOTSTRAP_RETRY_MAX);
+                    if wanted != bootstrap_period {
+                        bootstrap_period = wanted;
+                        bootstrap = tokio::time::interval_at(Instant::now() + wanted, wanted);
+                        bootstrap.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                    }
+                }
+            }
+            Tick::RelayChanged => {}
+        }
+
+        // Match the bootstrap cadence to whether we actually have peers,
+        // every iteration rather than only on a bootstrap tick: losing the
+        // last neighbour is then noticed in seconds instead of waiting out
+        // the slow partition-healing interval.
+        let isolated = session.peers.neighbor_count() == 0;
+        let wanted = if isolated {
+            // Keep whatever backoff we had reached, unless we are dropping
+            // down from a connected cadence.
+            if bootstrap_period >= BOOTSTRAP_THIN_INTERVAL {
+                BOOTSTRAP_RETRY_MIN
+            } else {
+                bootstrap_period
+            }
+        } else if session.peers.overlay_is_thin() {
+            BOOTSTRAP_THIN_INTERVAL
+        } else {
+            BOOTSTRAP_INTERVAL
+        };
+        if wanted != bootstrap_period {
+            bootstrap_period = wanted;
+            bootstrap = tokio::time::interval_at(Instant::now() + wanted, wanted);
+            bootstrap.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        }
+
+        // Just got our first neighbour (on joining, or after a partition):
+        // ask the room to introduce itself, so the participant list fills in
+        // at once instead of over several heartbeat rounds.
+        if session.was_isolated && !isolated {
+            announce(&mut session, &secret_key, Reach::Hello).await;
+        }
+        session.was_isolated = isolated;
+        session.isolated_since = if isolated {
+            session.isolated_since.or_else(|| Some(Instant::now()))
+        } else {
+            None
+        };
+
+        // An announcement the debounce held back. `announce` no-ops while the
+        // debounce still stands, and the repair tick brings us back here
+        // every couple of seconds, so this goes out promptly once it lifts.
+        if session.announce_pending {
+            announce(&mut session, &secret_key, Reach::Everyone).await;
+        }
+
+        refresh_status(&evt_tx, &notify, &mut session);
+        if session.peers.dirty {
+            session.refresh_rendezvous();
+            session.peers.dirty = false;
+            emit(
+                &evt_tx,
+                &notify,
+                NetEvent::PeersUpdated { peers: session.peers.snapshot() },
+            );
+        }
+    }
+
+    // Tell the room we are going, so nobody has to wait out the presence
+    // timeout to see us disappear.
+    //
+    // `broadcast` only queues the message for the gossip actor, so tearing
+    // the endpoint down on the next line threw the goodbye away: departures
+    // were invisible until the peer timed out. Give it a moment to go out.
+    //
+    // Sent twice, because gossip is best-effort and this is the one message
+    // with no later one to repair it - if it is dropped, everyone keeps us in
+    // their participant list for a minute and a quarter. Each copy carries
+    // its own timestamp, so they are two distinct messages that flood
+    // independently rather than one that peers de-duplicate.
+    for _ in 0..LEAVE_ATTEMPTS {
+        announce(&mut session, &secret_key, Reach::Leaving).await;
+        tokio::time::sleep(LEAVE_FLUSH_GRACE).await;
+    }
+    shutdown_session(&mut session).await;
+}
+
+enum Reach {
+    /// Flooded to the whole room: the periodic heartbeat, and profile edits.
+    Everyone,
+    /// Flooded to the whole room, asking everyone to announce back. Sent
+    /// once on joining a room or on recovering from a partition.
+    Hello,
+    /// Sent only to our direct neighbours, to introduce ourselves to one that
+    /// just came up.
+    Neighbors,
+    Leaving,
+}
+/// How widely to announce when a new neighbour appears.
+///
+/// While the swarm is still forming, greet the whole room: each new link may
+/// be the one that connects us to people our earlier greeting never reached.
+/// Once settled, a new neighbour only needs to hear from us directly.
+fn settling_reach(session: &Session) -> Reach {
+    if session.joined_at.elapsed() < JOIN_SETTLE_WINDOW {
+        Reach::Hello
+    } else {
+        Reach::Neighbors
+    }
+}
+
+
+async fn announce(session: &mut Session, secret_key: &SecretKey, reach: Reach) {
+    let Some((_, sender, topic_id, _)) = session.handles() else { return };
+    let now = Instant::now();
+
+    // Debounce. Membership churn in a 30-person room raises a lot of
+    // NeighborUp events, and the old build answered every single one with a
+    // flood to the entire room.
+    match reach {
+        Reach::Neighbors => {
+            if session
+                .last_neighbor_announce
+                .is_some_and(|t| now.saturating_duration_since(t) < NEIGHBOR_ANNOUNCE_DEBOUNCE)
+            {
+                return;
+            }
+            session.last_neighbor_announce = Some(now);
+        }
+        // Both flood the room, so both share one debounce. That is what caps
+        // the reply storm when thirty clients greet each other at once.
+        Reach::Everyone | Reach::Hello => {
+            if session
+                .last_broadcast_announce
+                .is_some_and(|t| now.saturating_duration_since(t) < BROADCAST_ANNOUNCE_DEBOUNCE)
+            {
+                // Deferred, not dropped. This announcement is usually the
+                // answer to somebody's `Hello`, and throwing it away left
+                // that newcomer to wait out a full heartbeat before it even
+                // learned we exist - which is what made a room look empty
+                // for twenty seconds to someone who had in fact already
+                // connected. The loop sends it once the debounce is up.
+                session.announce_pending = true;
+                return;
+            }
+            session.announce_pending = false;
+            session.last_broadcast_announce = Some(now);
+        }
+        Reach::Leaving => {}
+    }
+
+    let kind = match reach {
+        Reach::Leaving => WireKind::Leave,
+        Reach::Hello => WireKind::Hello,
+        _ => WireKind::Announce,
+    };
+    let Ok(bytes) = encode_message(
+        &topic_id,
+        secret_key,
+        &session.profile,
+        session.send_session,
+        // Presence carries our high-water mark, so a peer missing our last
+        // message finds out within a heartbeat.
+        session.send_seq,
+        kind,
+    ) else {
+        return;
+    };
+    match reach {
+        Reach::Neighbors => {
+            let _ = sender.broadcast_neighbors(bytes.into()).await;
+        }
+        _ => {
+            let _ = sender.broadcast(bytes.into()).await;
+        }
+    }
+}
+
+/// Chases chat messages that never arrived, and writes off the ones nobody
+/// is going to supply.
+///
+/// gossip is best-effort. Without this, a message lost while the broadcast
+/// tree reshaped was simply never seen by that one person, with nothing in
+/// the room to indicate it had happened.
+async fn run_repairs(
+    evt_tx: &mpsc::Sender<NetEvent>,
+    notify: &Notify,
+    session: &mut Session,
+    secret_key: &SecretKey,
+) {
+    let now = Instant::now();
+
+    for (author, count) in session.delivery.abandon_stale(now) {
+        let label = session.peers.label(&author);
+        let notice = if count == 1 {
+            format!("A message from {label} never arrived.")
+        } else {
+            format!("{count} messages from {label} never arrived.")
+        };
+        emit(evt_tx, notify, NetEvent::SystemMessage(notice));
+    }
+
+    let due = session.delivery.due_repairs(now);
+    if due.is_empty() {
+        return;
+    }
+    let Some((_, sender, topic_id, _)) = session.handles() else { return };
+    for (author, author_session, seq) in due {
+        let request = WireKind::Resend {
+            author: author.to_string(),
+            session: author_session,
+            seq,
+        };
+        let Ok(bytes) = encode_message(
+            &topic_id,
+            secret_key,
+            &session.profile,
+            session.send_session,
+            0,
+            request,
+        ) else {
+            continue;
+        };
+        trace(|| format!("asking {} for message {seq}", short_id(&author.to_string())));
+        let _ = sender.broadcast(bytes.into()).await;
+    }
+}
+
+/// One finished rendezvous lookup, tagged with the room it was made for: an
+/// answer that arrives after the user has moved on must not be dialled into
+/// the room they moved to.
+struct RoomLookup {
+    room: String,
+    peers: Vec<PublicKey>,
+    /// Whether the lookup actually got an answer out of the pkarr relay.
+    ///
+    /// An empty answer and no answer at all look the same in `peers` but mean
+    /// opposite things: "the room has no record yet, so publish one" versus
+    /// "we still do not know, so touch nothing".
+    answered: bool,
+}
+
+/// Looks the room's rendezvous record up in the background and posts the
+/// answer back to the network loop.
+///
+/// This used to be awaited inline in the loop, which meant one slow request
+/// to the pkarr relay froze everything the loop does: inbound messages were
+/// not delivered, the participant list and the status line stopped updating,
+/// and a typed message sat in the command channel unsent - the window simply
+/// looked dead, and on a network where the request hung rather than failed it
+/// stayed that way. The loop now only receives the answer, and a lookup that
+/// outlives [`ROOM_LOOKUP_TIMEOUT`] is dropped and retried on the next tick.
+fn spawn_room_lookup(
+    endpoint: Endpoint,
+    room: String,
+    out: tokio_mpsc::UnboundedSender<RoomLookup>,
+) {
+    tokio::spawn(async move {
+        let (peers, answered) =
+            match tokio::time::timeout(ROOM_LOOKUP_TIMEOUT, resolve_room_peers(&endpoint, &room))
+                .await
+            {
+                Ok(peers) => (peers, true),
+                Err(_) => {
+                    trace(|| format!("room {room} lookup timed out"));
+                    (Vec::new(), false)
+                }
+            };
+        // Reported even when empty: this is also how the loop learns that no
+        // lookup is outstanding any more.
+        let _ = out.send(RoomLookup { room, peers, answered });
+    });
+}
+
+/// Asks where the room is, and advertises it if it is our turn.
+///
+/// The dialling happens in [`dial_room_peers`] once the answer comes back, so
+/// nothing here waits on the network.
+fn run_bootstrap(session: &mut Session) {
+    let Some((endpoint, _, _, room)) = session.handles() else { return };
+    if !session.lookup_in_flight {
+        session.lookup_in_flight = true;
+        spawn_room_lookup(endpoint, room, session.lookup_tx.clone());
+    }
+    session.refresh_rendezvous();
+}
+
+/// Dials what the rendezvous record named, plus - while the overlay is thin -
+/// peers we know are in the room but have no link to.
+///
+/// Note "have no link to", not "have not heard of": HyParView drops a random
+/// neighbour when its active view is full, so a client whose join landed on a
+/// busy bootstrap peer gets evicted moments later. Skipping ids merely
+/// because we had heard of them left such a client stuck on a single
+/// neighbour indefinitely, since the record never named anyone new.
+fn dial_room_peers(session: &mut Session, from_record: Vec<PublicKey>) {
+    let Some(own) = session.node.as_ref().map(|n| n.endpoint.node_id()) else { return };
+    let mut targets: Vec<NodeId> = from_record
+        .into_iter()
+        .filter(|id| *id != own && !session.peers.is_neighbor(id))
+        .collect();
+
+    // This is what actually densifies a swarm that everyone joined through
+    // the same two or three nodes.
+    if session.peers.neighbor_count() < DESIRED_NEIGHBORS {
+        let mut candidates = session.peers.non_neighbors();
+        // Shuffled, so thirty clients do not all pile onto the same peer.
+        candidates.shuffle(&mut rand::thread_rng());
+        for id in candidates {
+            if targets.len() >= MAX_DIAL_BATCH {
+                break;
+            }
+            if !targets.contains(&id) {
+                targets.push(id);
+            }
+        }
+    }
+    targets.truncate(MAX_DIAL_BATCH);
+    trace(|| {
+        format!(
+            "bootstrap: {} neighbour(s), {} known, dialling {}",
+            session.peers.neighbor_count(),
+            session.peers.len(),
+            targets.len()
+        )
+    });
+    if targets.is_empty() {
+        return;
+    }
+    let Some(sender) = session.topic.as_ref().map(|t| t.sender.clone()) else { return };
+    // Handed off rather than awaited: a join request waits on the gossip
+    // actor, which at this exact moment is busy dialling, and the loop has
+    // other work to get on with.
+    tokio::spawn(async move {
+        let _ = sender.join_peers(targets).await;
+    });
+}
+
+async fn start_session(
+    evt_tx: &mpsc::Sender<NetEvent>,
+    notify: &Notify,
+    session: &mut Session,
+    secret_key: SecretKey,
+    room: &str,
+) {
+    session.reset_room_state();
+    match bind_node(secret_key).await {
+        Ok(node) => {
+            session.topic = Some(subscribe_topic(&node, room, Vec::new()));
+            session.rendezvous = Some(Rendezvous::new(room));
+            emit(
+                evt_tx,
+                notify,
+                NetEvent::IdentityReady {
+                    node_id: node.node_id.clone(),
+                    invite_ticket: invite_ticket_for_room(room),
+                    room: room.to_string(),
+                },
+            );
+            session.node = Some(node);
+            session.bound_at = Some(Instant::now());
+            session.warned_no_relay = false;
+            // Advertise ourselves and look for the room straight away, rather
+            // than waiting out the first bootstrap tick.
+            run_bootstrap(session);
+            refresh_status(evt_tx, notify, session);
+        }
+        Err(err) => {
+            publish_status(evt_tx, notify, session, false, "OFFLINE");
+            emit(
+                evt_tx,
+                notify,
+                NetEvent::SystemMessage(format!("Network init error: {err}")),
+            );
+        }
+    }
+}
+
+async fn shutdown_session(session: &mut Session) {
+    session.topic = None;
+    session.rendezvous = None;
+    if let Some(node) = session.node.take() {
+        let _ = node.router.shutdown().await;
+        node.endpoint.close().await;
+    }
+}
+
+async fn handle_command(
+    evt_tx: &mpsc::Sender<NetEvent>,
+    notify: &Notify,
+    session: &mut Session,
+    secret_key: &mut SecretKey,
+    cmd: NetCommand,
+) {
+    match cmd {
+        // Handled by the caller, which stops the loop.
+        NetCommand::Shutdown => {}
+        NetCommand::RestartIdentity {
+            secret_key_hex,
+            room,
+            profile,
+        } => {
+            session.profile = profile;
+            let Some(key) = secret_key_from_hex(&secret_key_hex) else {
+                emit(
+                    evt_tx,
+                    notify,
+                    NetEvent::SystemMessage("Could not apply that identity key.".into()),
+                );
+                return;
+            };
+            publish_status(evt_tx, notify, session, false, "SWITCHING ID...");
+            announce(session, secret_key, Reach::Leaving).await;
+            shutdown_session(session).await;
+            *secret_key = key.clone();
+            start_session(evt_tx, notify, session, key, &normalize_room(&room)).await;
+        }
+        NetCommand::SwitchRoom { room, profile } => {
+            session.profile = profile;
+            let room = normalize_room(&room);
+            if session.node.is_none() {
+                emit(evt_tx, notify, NetEvent::SystemMessage("Node is offline".into()));
+                return;
+            }
+            if session
+                .topic
+                .as_ref()
+                .is_some_and(|t| room_key(&t.room) == room_key(&room))
+            {
+                return;
+            }
+            join_room(evt_tx, notify, session, secret_key, &room, Vec::new()).await;
+        }
+        NetCommand::ConnectTarget { target, profile } => {
+            session.profile = profile;
+            handle_connect_target(evt_tx, notify, session, secret_key, &target).await;
+        }
+        NetCommand::SendMessage { profile, text } => {
+            session.profile = profile;
+            let text = sanitize_line(&text, MAX_TEXT_CHARS);
+            if text.is_empty() {
+                return;
+            }
+            let Some((_, sender, topic_id, _)) = session.handles() else {
+                emit(
+                    evt_tx,
+                    notify,
+                    NetEvent::SystemMessage("Not in a room yet - message not sent.".into()),
+                );
+                return;
+            };
+            session.send_seq += 1;
+            let seq = session.send_seq;
+            match encode_message(
+                &topic_id,
+                secret_key,
+                &session.profile,
+                session.send_session,
+                seq,
+                WireKind::Chat(text),
+            ) {
+                Ok(bytes) => {
+                    // Kept verbatim: a repair must replay these exact bytes,
+                    // since re-signing would change the gossip message id and
+                    // defeat every peer's de-duplication.
+                    session.sent.remember(seq, bytes.clone());
+                    if let Err(err) = sender.broadcast(bytes.into()).await {
+                        emit(
+                            evt_tx,
+                            notify,
+                            NetEvent::SystemMessage(format!("Broadcast error: {err}")),
+                        );
+                    }
+                }
+                Err(err) => emit(
+                    evt_tx,
+                    notify,
+                    NetEvent::SystemMessage(format!("Could not send: {err}")),
+                ),
+            }
+        }
+        NetCommand::Announce { profile } => {
+            session.profile = profile;
+            // A profile edit should reach everyone promptly, so skip the
+            // heartbeat debounce for it.
+            session.last_broadcast_announce = None;
+            announce(session, secret_key, Reach::Everyone).await;
+        }
+    }
+}
+
+/// Leaves the current room and joins `room`, keeping the same endpoint.
+async fn join_room(
+    evt_tx: &mpsc::Sender<NetEvent>,
+    notify: &Notify,
+    session: &mut Session,
+    secret_key: &SecretKey,
+    room: &str,
+    bootstrap: Vec<NodeId>,
+) {
+    announce(session, secret_key, Reach::Leaving).await;
+    session.topic = None;
+    session.reset_room_state();
+
+    let Some(node) = session.node.as_ref() else { return };
+    session.topic = Some(subscribe_topic(node, room, bootstrap));
+    session.rendezvous = Some(Rendezvous::new(room));
+    emit(
+        evt_tx,
+        notify,
+        NetEvent::RoomSwitched {
+            room: room.to_string(),
+            invite_ticket: invite_ticket_for_room(room),
+        },
+    );
+    run_bootstrap(session);
+}
+
+async fn handle_connect_target(
+    evt_tx: &mpsc::Sender<NetEvent>,
+    notify: &Notify,
+    session: &mut Session,
+    secret_key: &SecretKey,
+    target: &str,
+) {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let Some(node) = session.node.as_ref() else {
+        emit(evt_tx, notify, NetEvent::SystemMessage("Node is offline".into()));
+        return;
+    };
+    let endpoint = node.endpoint.clone();
+    let own = endpoint.node_id();
+
+    match Ticket::decode(trimmed) {
+        Ok(ticket) => {
+            let peer_ids: Vec<NodeId> = ticket
+                .peers
+                .iter()
+                .map(|addr| addr.node_id)
+                .filter(|id| *id != own)
+                .collect();
+            for addr in ticket.peers {
+                if addr.node_id != own {
+                    let _ = endpoint.add_node_addr(addr);
+                }
+            }
+
+            let same_room = session
+                .topic
+                .as_ref()
+                .is_some_and(|t| room_key(&t.room) == room_key(&ticket.room));
+
+            if same_room {
+                if let Some((_, sender, _, _)) = session.handles() {
+                    let _ = sender.join_peers(peer_ids).await;
+                }
+                emit(
+                    evt_tx,
+                    notify,
+                    NetEvent::SystemMessage(format!("Already in room '{}'.", ticket.room)),
+                );
+                run_bootstrap(session);
+                return;
+            }
+
+            join_room(evt_tx, notify, session, secret_key, &ticket.room, peer_ids).await;
+            emit(
+                evt_tx,
+                notify,
+                NetEvent::SystemMessage(format!(
+                    "Joined room '{}' via invite ticket.",
+                    ticket.room
+                )),
+            );
+        }
+        Err(ticket_err) => match NodeId::from_str(trimmed) {
+            Ok(peer_id) => {
+                if peer_id == own {
+                    emit(
+                        evt_tx,
+                        notify,
+                        NetEvent::SystemMessage("That is your own Peer ID.".into()),
+                    );
+                    return;
+                }
+                let Some((_, sender, _, _)) = session.handles() else { return };
+                match sender.join_peers(vec![peer_id]).await {
+                    Ok(()) => emit(
+                        evt_tx,
+                        notify,
+                        NetEvent::SystemMessage(format!(
+                            "Connecting to peer {}...",
+                            short_id(&peer_id.to_string())
+                        )),
+                    ),
+                    Err(err) => emit(
+                        evt_tx,
+                        notify,
+                        NetEvent::SystemMessage(format!("Connect error: {err}")),
+                    ),
+                }
+            }
+            Err(_) => emit(
+                evt_tx,
+                notify,
+                NetEvent::SystemMessage(format!(
+                    "Not a Peer ID or invite ticket ({ticket_err}). Paste a NodeId or a p2pchat:... code."
+                )),
+            ),
+        },
+    }
+}
+
+async fn handle_gossip(
+    evt_tx: &mpsc::Sender<NetEvent>,
+    notify: &Notify,
+    session: &mut Session,
+    secret_key: &SecretKey,
+    event: Event,
+) {
+    let now = Instant::now();
+    let own = secret_key.public();
+    let Some(topic_id) = session.topic.as_ref().map(|t| t.topic_id) else { return };
+
+    match event {
+        Event::Gossip(GossipEvent::Joined(peers)) => {
+            for peer in peers {
+                if peer != own {
+                    session.peers.set_neighbor(peer, true, now);
+                }
+            }
+            announce(session, secret_key, settling_reach(session)).await;
+        }
+        Event::Gossip(GossipEvent::NeighborUp(peer)) => {
+            if peer != own {
+                session.peers.set_neighbor(peer, true, now);
+            }
+            announce(session, secret_key, settling_reach(session)).await;
+        }
+        Event::Gossip(GossipEvent::NeighborDown(peer)) => {
+            // Losing a direct neighbour says nothing about whether that peer
+            // left the room: gossip keeps only a handful of direct links and
+            // rotates them. Mark it indirect and let presence decide, instead
+            // of announcing a departure that did not happen.
+            session.peers.set_neighbor(peer, false, now);
+        }
+        Event::Gossip(GossipEvent::Received(msg)) => {
+            // Order matters. Authenticate first, then charge the author's
+            // rate budget, and only then record the digest for replay
+            // suppression. Recording first let a peer sending a stream of
+            // distinct junk evict real digests from a fixed-size cache, which
+            // is exactly the state in which replay protection is wanted.
+            let verified = match verify_message(&topic_id, &msg.content) {
+                Ok(verified) => verified,
+                Err(reason) => {
+                    report_rejection(evt_tx, notify, session, reason);
+                    return;
+                }
+            };
+            if verified.author == own {
+                return;
+            }
+            if !session.limits.allow(verified.author, now) {
+                return;
+            }
+            if !session.seen.insert(&msg.content) {
+                return;
+            }
+
+            let nickname = (!verified.nickname.is_empty()).then(|| verified.nickname.clone());
+            let is_hello = matches!(verified.kind, WireKind::Hello);
+            match verified.kind {
+                WireKind::Announce | WireKind::Hello => {
+                    let was_known = session.peers.contains(&verified.author);
+                    session.peers.seen(verified.author, nickname, now);
+                    session.delivery.note_high_water(
+                        verified.author,
+                        verified.session,
+                        verified.seq,
+                        now,
+                    );
+                    if !was_known {
+                        let label = session.peers.label(&verified.author);
+                        emit(
+                            evt_tx,
+                            notify,
+                            NetEvent::SystemMessage(format!("{label} joined the room")),
+                        );
+                    }
+                    // Somebody just arrived and asked who is here. Answer,
+                    // subject to the broadcast debounce - which is what keeps
+                    // thirty simultaneous arrivals from turning into nine
+                    // hundred floods.
+                    if is_hello {
+                        announce(session, secret_key, Reach::Everyone).await;
+                    }
+                }
+                WireKind::Leave => {
+                    session.delivery.forget(&verified.author);
+                    if let Some(state) = session.peers.remove(&verified.author) {
+                        let label = label_for(&verified.author, state.nickname.as_deref());
+                        emit(
+                            evt_tx,
+                            notify,
+                            NetEvent::SystemMessage(format!("{label} left the room")),
+                        );
+                    }
+                }
+                WireKind::Chat(text) => {
+                    if text.is_empty() {
+                        return;
+                    }
+                    session.peers.seen(verified.author, nickname, now);
+                    // Exact de-duplication, and the point at which a gap in
+                    // this author's stream gets noticed.
+                    if session.delivery.accept(
+                        verified.author,
+                        verified.session,
+                        verified.seq,
+                        now,
+                    ) == Delivery::Drop
+                    {
+                        return;
+                    }
+                    let author = label_for(&verified.author, Some(&verified.nickname));
+                    emit(
+                        evt_tx,
+                        notify,
+                        NetEvent::MessageReceived {
+                            author,
+                            text,
+                            visual: PeerVisual { nick_color: verified.nick_color },
+                        },
+                    );
+                }
+                WireKind::Resend {
+                    author,
+                    session: wanted_session,
+                    seq,
+                } => {
+                    session.peers.seen(verified.author, nickname, now);
+                    // Only the author can answer, and only for the run the
+                    // request names - otherwise a stale request would make us
+                    // re-send an unrelated message.
+                    if author != own.to_string() || wanted_session != session.send_session {
+                        return;
+                    }
+                    let Some(bytes) = session.sent.get(seq).cloned() else { return };
+                    if let Some((_, sender, _, _)) = session.handles() {
+                        trace(|| format!("re-sending message {seq} on request"));
+                        let _ = sender.broadcast(bytes.into()).await;
+                    }
+                }
+            }
+        }
+        Event::Lagged => {
+            // The subscription stays alive and resumes once we have drained
+            // it; only the skipped messages are lost.
+            emit(
+                evt_tx,
+                notify,
+                NetEvent::SystemMessage("Busy room - some messages were skipped.".into()),
+            );
+        }
+    }
+}
+
+/// Roughly how far off a clock is, in words.
+fn approx_offset(millis: u64) -> String {
+    let secs = millis / 1000;
+    match secs {
+        0..=90 => format!("{secs} seconds"),
+        91..=5400 => format!("{} minutes", (secs + 30) / 60),
+        _ => format!("{} hours", (secs + 1800) / 3600),
+    }
+}
+
+/// Tells the user about a dropped message when the reason is something only
+/// they can fix.
+///
+/// Both of these used to be silent `return`s, which is the worst possible
+/// behaviour for them: the client joins the room, reports itself online, and
+/// then ignores every message it receives - so it reads as "it connects but
+/// nothing works", with nothing anywhere to say why. Throttled, because the
+/// cause applies to every message from the peer in question, not just one.
+fn report_rejection(
+    evt_tx: &mpsc::Sender<NetEvent>,
+    notify: &Notify,
+    session: &mut Session,
+    reason: Reject,
+) {
+    let now = Instant::now();
+    let due = |last: &Option<Instant>| {
+        !last.is_some_and(|t| now.saturating_duration_since(t) < REJECTION_NOTICE_INTERVAL)
+    };
+    match reason {
+        Reject::Invalid => {}
+        Reject::Version(theirs) => {
+            if !due(&session.last_version_notice) {
+                return;
+            }
+            session.last_version_notice = Some(now);
+            emit(
+                evt_tx,
+                notify,
+                NetEvent::SystemMessage(format!(
+                    "Someone in this room runs a different version of the app \
+                     (theirs speaks protocol v{theirs}, this one v{PROTOCOL_VERSION}). \
+                     You cannot see each other's messages until you both update."
+                )),
+            );
+        }
+        Reject::Skew(millis) => {
+            if !due(&session.last_skew_notice) {
+                return;
+            }
+            session.last_skew_notice = Some(now);
+            emit(
+                evt_tx,
+                notify,
+                NetEvent::SystemMessage(format!(
+                    "Ignoring messages from this room: their timestamps are about {} \
+                     away from this computer's clock. Check the system date, time and \
+                     time zone - until the clock is right, nothing you send will be \
+                     accepted either.",
+                    approx_offset(millis)
+                )),
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Status
+// ---------------------------------------------------------------------------
+
+fn publish_status(
+    evt_tx: &mpsc::Sender<NetEvent>,
+    notify: &Notify,
+    session: &mut Session,
+    online: bool,
+    text: &str,
+) {
+    if session
+        .last_status
+        .as_ref()
+        .is_some_and(|(o, t)| *o == online && t == text)
+    {
+        return;
+    }
+    session.last_status = Some((online, text.to_string()));
+    emit(
+        evt_tx,
+        notify,
+        NetEvent::StatusChanged {
+            online,
+            status_text: text.to_string(),
+        },
+    );
+}
+
+/// Reports what is actually true of the connection.
+///
+/// The previous build said "ONLINE (INTERNET P2P)" once at startup and never
+/// revised it, so a client sitting alone in a room - or one that had lost its
+/// relay entirely - still claimed to be online.
+fn refresh_status(evt_tx: &mpsc::Sender<NetEvent>, notify: &Notify, session: &mut Session) {
+    let Some(node) = session.node.as_ref() else {
+        publish_status(evt_tx, notify, session, false, "OFFLINE");
+        return;
+    };
+    let has_relay = node.endpoint.home_relay().get().ok().flatten().is_some();
+    let neighbors = session.peers.neighbor_count();
+    let known = session.peers.len();
+
+    // A relay normally comes up in a second or two. When it does not come up
+    // at all - a firewall that only lets TCP 80/443 out, a corporate proxy, a
+    // VPN with no UDP - nothing else can work either, and the only thing the
+    // old build did about it was say "CONNECTING..." for ever. Say it once,
+    // in words that point at the cause.
+    if !has_relay
+        && !session.warned_no_relay
+        && session
+            .bound_at
+            .is_some_and(|t| t.elapsed() >= RELAY_WARNING_DELAY)
+    {
+        session.warned_no_relay = true;
+        emit(
+            evt_tx,
+            notify,
+            NetEvent::SystemMessage(
+                "Still no connection to a relay server. A firewall, VPN or proxy on this \
+                 network is probably blocking it - the app needs outbound UDP, and falls \
+                 back to HTTPS on port 443."
+                    .into(),
+            ),
+        );
+    }
+
+    let (online, text) = match (has_relay, neighbors) {
+        (false, 0) => (false, "CONNECTING...".to_string()),
+        (_, 0) => (false, "ONLINE - WAITING FOR PEERS".to_string()),
+        (_, n) => (true, format!("ONLINE - {known} PEER(S), {n} DIRECT")),
+    };
+    publish_status(evt_tx, notify, session, online, &text);
+}
+
+#[cfg(test)]
+mod tests;

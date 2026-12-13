@@ -1,0 +1,344 @@
+import { Palette } from "std-widgets.slint";
+import { Metrics, M3IconButton, M3SegmentedItem, AppPalette } from "theme.slint";
+import { MessageRow, PeerRow, GroupRow } from "types.slint";
+import { ChatTab } from "chat_tab.slint";
+import { GroupsTab } from "groups_tab.slint";
+import { SettingsTab } from "settings_tab.slint";
+
+export { MessageRow, PeerRow, GroupRow }
+
+export component AppWindow inherits Window {
+    title: "CDB";
+    no-frame: true;
+    // Plain user setting, applied once. (It used to be re-asserted on a timer
+    // to fight window managers that drop the hint; that also cancelled
+    // in-progress window moves, which broke dragging the title bar.)
+    in-out property <bool> always-on-top-setting: true;
+    always-on-top: always-on-top-setting;
+    background: transparent;
+    default-font-family: "Roboto";
+    min-width: 380px;
+    min-height: 200px;
+    preferred-width: 506px;
+    preferred-height: 242px;
+
+    // --- state coming from / going to Rust ---
+    in-out property <float> overlay-opacity: 0.88;
+    in-out property <color> overlay-bg: #000000;
+    in-out property <int> active-tab: 0;
+    in-out property <bool> online: false;
+    in-out property <string> status-text: "CONNECTING...";
+    in-out property <bool> ooc: true;
+
+    in-out property <string> nickname: "Niko";
+    in-out property <color> nick-color: #64b4ff;
+
+    in-out property <float> message-text-size: 15;
+    in-out property <bool> hide-timestamps: false;
+    in-out property <bool> x11-overlay-mode: true;
+    in-out property <bool> dark-theme: true;
+
+    in-out property <string> room: "Global";
+    in-out property <int> participant-count: 1;
+    in-out property <[MessageRow]> messages: [];
+    in-out property <[PeerRow]> peers: [];
+    in-out property <[GroupRow]> groups: [];
+    in-out property <string> new-group-input;
+    in-out property <string> invite-ticket;
+    in-out property <string> connect-input;
+    in-out property <string> you-label: "You";
+
+    in-out property <string> peer-id: "initializing...";
+    in-out property <string> peer-seed;
+
+    in-out property <string> hotkey-bind: "Alt+C";
+    in-out property <string> hotkey-status;
+
+    in-out property <string> message-input;
+    // Characters typed in the message box, and the most that may be: both
+    // filled in from Rust, which counts them (see AppState::set_input_length)
+    // and refuses a longer message.
+    in-out property <int> message-chars;
+    in-out property <int> message-char-limit: 1000;
+    // Set by the chat's context menu when the user picks "Reply", read back
+    // (and cleared) in Rust when the message goes out.
+    in-out property <string> reply-author;
+    in-out property <string> reply-text;
+    // The names the chat box is offering for the "@" being typed, filled in
+    // from Rust, and which of them is picked out.
+    in-out property <[string]> mention-candidates;
+    in-out property <int> mention-index;
+
+    callback send-message();
+    callback toggle-ooc();
+    callback add-group();
+    callback join-group(name: string);
+    callback copy-invite();
+    callback connect-target();
+    callback nickname-edited(text: string);
+    callback nick-color-picked(c: color);
+    callback opacity-changed(v: float);
+    callback bg-color-picked(c: color);
+    callback text-size-changed(v: float);
+    callback hide-timestamps-toggled(v: bool);
+    callback always-on-top-toggled(v: bool);
+    callback x11-mode-toggled(v: bool);
+    callback dark-theme-toggled(v: bool);
+    callback copy-message(text: string);
+    callback input-edited(text: string);
+    callback mention-picked(index: int);
+    callback mention-cancelled();
+    callback copy-peer-id();
+    callback apply-seed();
+    callback random-seed();
+    callback hotkey-captured(text: string, ctrl: bool, alt: bool, shift: bool, meta: bool) -> bool;
+    callback hotkey-cleared();
+    callback close-window();
+    callback minimize-window();
+
+    // The widget palette follows the system theme on its own, which some
+    // systems report wrongly (Windows in particular), leaving a light
+    // overlay on a dark desktop. Setting it explicitly takes that guess out
+    // of the picture.
+    function apply-theme() {
+        Palette.color-scheme = root.dark-theme ? ColorScheme.dark : ColorScheme.light;
+    }
+    init => {
+        root.apply-theme();
+    }
+    changed dark-theme => {
+        root.apply-theme();
+    }
+
+    // The three steps of appending a chat line, called from Rust around the
+    // change to the model: see ChatTab for why whether to follow the newest
+    // message has to be decided before the row lands, and acted on a frame
+    // later.
+    public function chat-note-incoming(mention: bool) {
+        chat-tab.note-incoming(mention);
+    }
+    public function chat-apply-incoming() {
+        chat-tab.apply-incoming();
+    }
+    public function chat-pin-bottom() {
+        chat-tab.pin-bottom();
+    }
+
+    // Called from Rust once a picked name has been worked into the line
+    // being typed (see AppState::apply_mention).
+    public function set-chat-input(text: string, cursor: int) {
+        chat-tab.set-input(text, cursor);
+    }
+
+    // Called from Rust when the user's global hotkey fires, even if some
+    // other application (e.g. a browser) currently has focus: jumps to the
+    // Chat tab and puts the cursor in the message box, ready to type.
+    public function focus-chat-input() {
+        root.active-tab = 0;
+        chat-tab.focus-input();
+    }
+
+    // Called from Rust when the window stops being the active one, and
+    // after a message is sent.
+    public function release-chat-input() {
+        chat-tab.release-input();
+    }
+
+    // Single root stack: plain Rectangles don't auto-layout their children,
+    // so the two background tints and the foreground layout simply overlap
+    // in z-order, giving the transparent-overlay look from the original app.
+    Rectangle {
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        // Base overlay tint: the user's chosen background color at the
+        // chosen opacity, independent of the Material surface underneath,
+        // so the "see-through overlay" look from the original app survives.
+        background: root.overlay-bg.with-alpha(root.overlay-opacity);
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Palette.background.with-alpha(0.72);
+    }
+
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        // --- custom title bar (no OS decorations) ---
+        Rectangle {
+            height: Metrics.title-bar-height;
+            background: Palette.alternate-background.with-alpha(0.9);
+
+            // Covers the whole bar; the window buttons sit above it in
+            // z-order and keep their own clicks.
+            move-area := WindowMoveArea {
+                width: 100%;
+                height: 100%;
+                Text {
+                    text: "CDB";
+                    color: Palette.foreground.with-alpha(0.85);
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    width: 100%;
+                    height: 100%;
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                padding-right: Metrics.gap-xs;
+                spacing: Metrics.gap-xs;
+                M3IconButton { glyph: "–"; clicked => { root.minimize-window(); } }
+                M3IconButton { glyph: "×"; clicked => { root.close-window(); } }
+            }
+        }
+
+        // --- tab bar + IC/OOC + status ---
+        Rectangle {
+            height: 42px;
+            background: Palette.alternate-background.with-alpha(0.55);
+
+            HorizontalLayout {
+                padding: Metrics.gap-sm;
+                spacing: Metrics.gap-xs;
+
+                M3SegmentedItem { text: "Chat"; selected: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+                M3SegmentedItem { text: "Groups"; selected: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+                M3SegmentedItem { text: "Settings"; selected: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                Text {
+                    text: (root.online ? "● " : "○ ") + root.status-text;
+                    color: root.online ? AppPalette.online : AppPalette.offline;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Palette.border.with-alpha(0.25); }
+
+        // --- tab content ---
+        Rectangle {
+            vertical-stretch: 1;
+
+            chat-tab := ChatTab {
+                visible: root.active-tab == 0;
+                width: 100%;
+                height: 100%;
+                room: root.room;
+                participant-count: root.participant-count;
+                messages: root.messages;
+                hide-timestamps: root.hide-timestamps;
+                message-input <=> root.message-input;
+                message-chars: root.message-chars;
+                message-char-limit: root.message-char-limit;
+                ooc: root.ooc;
+                reply-author <=> root.reply-author;
+                reply-text <=> root.reply-text;
+                mention-candidates: root.mention-candidates;
+                mention-index <=> root.mention-index;
+                send-message => { root.send-message(); }
+                toggle-ooc => { root.toggle-ooc(); }
+                copy-message(t) => { root.copy-message(t); }
+                input-edited(t) => { root.input-edited(t); }
+                mention-picked(i) => { root.mention-picked(i); }
+                mention-cancelled => { root.mention-cancelled(); }
+            }
+
+            GroupsTab {
+                visible: root.active-tab == 1;
+                width: 100%;
+                height: 100%;
+                new-group-input <=> root.new-group-input;
+                groups: root.groups;
+                invite-ticket: root.invite-ticket;
+                connect-input <=> root.connect-input;
+                you-label: root.you-label;
+                peers: root.peers;
+                add-group => { root.add-group(); }
+                join-group(name) => { root.join-group(name); }
+                copy-invite => { root.copy-invite(); }
+                connect => { root.connect-target(); }
+            }
+
+            SettingsTab {
+                visible: root.active-tab == 2;
+                width: 100%;
+                height: 100%;
+                nickname <=> root.nickname;
+                nick-color: root.nick-color;
+                opacity-pct: root.overlay-opacity;
+                bg-color: root.overlay-bg;
+                text-size: root.message-text-size;
+                hide-timestamps: root.hide-timestamps;
+                always-on-top: root.always-on-top-setting;
+                x11-overlay-mode: root.x11-overlay-mode;
+                dark-theme: root.dark-theme;
+                peer-id: root.peer-id;
+                peer-seed <=> root.peer-seed;
+                hotkey-bind: root.hotkey-bind;
+                hotkey-status: root.hotkey-status;
+                nickname-edited(t) => { root.nickname-edited(t); }
+                nick-color-picked(c) => { root.nick-color-picked(c); }
+                opacity-changed(v) => { root.opacity-changed(v); }
+                bg-color-picked(c) => { root.bg-color-picked(c); }
+                text-size-changed(v) => { root.text-size-changed(v); }
+                hide-timestamps-toggled(v) => { root.hide-timestamps-toggled(v); }
+                always-on-top-toggled(v) => { root.always-on-top-toggled(v); }
+                x11-mode-toggled(v) => { root.x11-mode-toggled(v); }
+                dark-theme-toggled(v) => { root.dark-theme-toggled(v); }
+                copy-peer-id => { root.copy-peer-id(); }
+                apply-seed => { root.apply-seed(); }
+                random-seed => { root.random-seed(); }
+                hotkey-captured(t, c, a, s, m) => { return root.hotkey-captured(t, c, a, s, m); }
+                hotkey-cleared => { root.hotkey-cleared(); }
+            }
+        }
+    }
+    }
+
+    // --- best-effort manual resize grip (no OS decorations to drag) ---
+    resize-grip := Rectangle {
+        property <length> base-w;
+        property <length> base-h;
+
+        width: 14px;
+        height: 14px;
+        x: parent.width - self.width;
+        y: parent.height - self.height;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            stroke: Palette.foreground.with-alpha(0.5);
+            stroke-width: 1.3px;
+            MoveTo { x: 2; y: 12; }
+            LineTo { x: 12; y: 2; }
+            MoveTo { x: 6; y: 12; }
+            LineTo { x: 12; y: 6; }
+            MoveTo { x: 10; y: 12; }
+            LineTo { x: 12; y: 10; }
+        }
+
+        grip-area := TouchArea {
+            mouse-cursor: nwse-resize;
+            changed pressed => {
+                if (self.pressed) {
+                    resize-grip.base-w = root.width;
+                    resize-grip.base-h = root.height;
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    root.width = max(root.min-width, resize-grip.base-w + self.mouse-x - self.pressed-x);
+                    root.height = max(root.min-height, resize-grip.base-h + self.mouse-y - self.pressed-y);
+                }
+            }
+        }
+    }
+}
