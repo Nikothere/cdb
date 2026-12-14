@@ -589,9 +589,9 @@ fn a_newcomer_joins_a_settled_room_quickly() {
 }
 
 
-/// The failure a shared room was once found in: its record names one node id
-/// and nothing answers there. A client that arrives must make the room
-/// reachable again rather than inheriting the dead pointer.
+/// The failure a long-lived shared room was found in: its record names one
+/// node id and nothing answers there. A client that arrives must make the
+/// room reachable again rather than inheriting the dead pointer.
 ///
 /// Poisons a throwaway room's record with an id that was never bound, starts
 /// a single client in it, and waits for the record to name that client.

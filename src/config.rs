@@ -33,6 +33,14 @@ pub struct Config {
     pub hotkey_bind: String,
     /// Rooms shown in the Groups tab, so the list is still there next launch.
     pub groups: Vec<String>,
+    /// Whether this file has been through the removal of the old built-in
+    /// "Global" room.
+    ///
+    /// Every build that had one wrote it into `groups` as the default, so a
+    /// config from one of those carries an entry for a room that no longer
+    /// exists. `false` is the cue to drop it - once: a group the user
+    /// deliberately names "Global" afterwards is theirs and is left alone.
+    pub dropped_legacy_global: bool,
 }
 
 impl Default for Config {
@@ -51,6 +59,11 @@ impl Default for Config {
             identity_key: String::new(),
             hotkey_bind: "Alt+C".into(),
             groups: Vec::new(),
+            // False, not true: a file written before this field existed has
+            // to be read as "not migrated yet", and that is exactly the file
+            // the cleanup is for. A fresh config has no groups, so running
+            // it there does nothing.
+            dropped_legacy_global: false,
         }
     }
 }
@@ -152,7 +165,7 @@ mod tests {
     fn a_round_trip_preserves_the_identity_key() {
         let mut cfg = Config::default();
         cfg.identity_key = "ab".repeat(32);
-        cfg.groups = vec!["Dev".into(), "Movie night".into()];
+        cfg.groups = vec!["Dev".into(), "Raid".into()];
         let text = toml::to_string_pretty(&cfg).expect("serialize");
         let back: Config = toml::from_str(&text).expect("deserialize");
         assert_eq!(back.identity_key, cfg.identity_key);

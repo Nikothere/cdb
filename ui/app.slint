@@ -38,9 +38,12 @@ export component AppWindow inherits Window {
     in-out property <bool> x11-overlay-mode: true;
     in-out property <bool> dark-theme: true;
 
-    // Empty until the user joins a group, which they have to do before
-    // anything can be sent (see AppState::demand_group in Rust).
-    in-out property <string> room: "";
+    // The group the user is in, shown as "none" when they are in none (see
+    // AppState::set_room in src/main.rs).
+    in-out property <string> room: "none";
+    // Whether they are in one at all: what closes the message box and gates
+    // everything that needs a group to make sense.
+    in-out property <bool> in-group: false;
     in-out property <int> participant-count: 1;
     in-out property <[MessageRow]> messages: [];
     in-out property <[PeerRow]> peers: [];
@@ -75,8 +78,11 @@ export component AppWindow inherits Window {
     callback toggle-ooc();
     callback add-group();
     callback join-group(name: string);
+    // Leave the group the user is in, which puts them back in none.
     callback leave-group();
-    callback delete-group(name: string);
+    // Drop a group from the user's own list (and leave it, if it is the one
+    // they are in).
+    callback remove-group(name: string);
     callback copy-invite();
     callback connect-target();
     callback nickname-edited(text: string);
@@ -235,6 +241,7 @@ export component AppWindow inherits Window {
                 width: 100%;
                 height: 100%;
                 room: root.room;
+                in-group: root.in-group;
                 participant-count: root.participant-count;
                 messages: root.messages;
                 hide-timestamps: root.hide-timestamps;
@@ -260,15 +267,15 @@ export component AppWindow inherits Window {
                 height: 100%;
                 new-group-input <=> root.new-group-input;
                 groups: root.groups;
+                in-group: root.in-group;
                 invite-ticket: root.invite-ticket;
                 connect-input <=> root.connect-input;
                 you-label: root.you-label;
                 peers: root.peers;
-                room: root.room;
                 add-group => { root.add-group(); }
                 join-group(name) => { root.join-group(name); }
                 leave-group => { root.leave-group(); }
-                delete-group(name) => { root.delete-group(name); }
+                remove-group(name) => { root.remove-group(name); }
                 copy-invite => { root.copy-invite(); }
                 connect => { root.connect-target(); }
             }

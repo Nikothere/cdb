@@ -1,5 +1,5 @@
-import { Palette, Button, Slider, Switch, ScrollView } from "std-widgets.slint";
-import { ColorSwatchPicker, M3LineEdit, Metrics } from "theme.slint";
+import { Palette, LineEdit, Button, Slider, Switch, ScrollView } from "std-widgets.slint";
+import { ColorSwatchPicker, Metrics } from "theme.slint";
 
 export component SettingsTab inherits ScrollView {
     in-out property <string> nickname;
@@ -48,7 +48,7 @@ export component SettingsTab inherits ScrollView {
         HorizontalLayout {
             spacing: Metrics.gap-sm;
             Text { text: "Nickname:"; color: Palette.foreground; vertical-alignment: center; }
-            M3LineEdit {
+            LineEdit {
                 horizontal-stretch: 1;
                 text <=> root.nickname;
                 edited(t) => { root.nickname-edited(t); }
@@ -156,7 +156,7 @@ export component SettingsTab inherits ScrollView {
         Text { text: "Change Peer ID (custom seed or hex key, 1/minute):"; font-size: 10.5px; color: Palette.foreground.with-alpha(0.7); wrap: word-wrap; }
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            M3LineEdit {
+            LineEdit {
                 horizontal-stretch: 1;
                 placeholder-text: "Any text seed...";
                 text <=> root.peer-seed;

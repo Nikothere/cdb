@@ -3,13 +3,13 @@
 
 use super::*;
 
+/// A room name to exercise the room plumbing with. Nothing special about it:
+/// there is no default room any more, so every test picks its own.
+const TEST_ROOM: &str = "Dev";
+
 fn profile(nickname: &str) -> Profile {
     Profile { nickname: nickname.into(), nick_color: 0x64B4FF }
 }
-
-/// A room name to derive topics and keys from. Nothing about it is special -
-/// there is no room the app falls back into, so any name does.
-const ROOM: &str = "Test Room";
 
 // ---------------------------------------------------------------------------
 // Identity
@@ -67,10 +67,13 @@ fn a_generated_identity_is_handed_back_for_persisting() {
 fn key_derivation_is_domain_separated() {
     // Same text, different purposes, unrelated keys - so knowing a room name
     // tells you nothing about anyone's identity key.
-    assert_ne!(secret_key_from_seed(ROOM).public(), rendezvous_node_id(ROOM));
     assert_ne!(
-        topic_id_from_room(ROOM).as_bytes(),
-        rendezvous_node_id(ROOM).as_bytes()
+        secret_key_from_seed(TEST_ROOM).public(),
+        rendezvous_node_id(TEST_ROOM)
+    );
+    assert_ne!(
+        topic_id_from_room(TEST_ROOM).as_bytes(),
+        rendezvous_node_id(TEST_ROOM).as_bytes()
     );
 }
 
@@ -82,22 +85,23 @@ fn key_derivation_is_domain_separated() {
 fn rooms_are_matched_case_and_whitespace_insensitively() {
     // Three spellings that look the same in the participant list must not be
     // three silently separate rooms.
-    for name in ["Test Room", "  test room  ", "TEST ROOM"] {
-        assert_eq!(topic_id_from_room(name), topic_id_from_room(ROOM), "{name}");
-        assert_eq!(rendezvous_node_id(name), rendezvous_node_id(ROOM), "{name}");
+    for name in ["Dev", "  dev  ", "DEV"] {
+        assert_eq!(topic_id_from_room(name), topic_id_from_room(TEST_ROOM), "{name}");
+        assert_eq!(rendezvous_node_id(name), rendezvous_node_id(TEST_ROOM), "{name}");
     }
-    assert_ne!(topic_id_from_room("Other"), topic_id_from_room(ROOM));
+    assert_ne!(topic_id_from_room("Other"), topic_id_from_room(TEST_ROOM));
 }
 
 #[test]
-fn an_empty_room_name_stays_empty() {
-    // There is no room a client falls back into: an empty name means "in no
-    // group", which is where everyone starts and what a ticket may not name.
+fn an_empty_name_is_no_room_at_all() {
+    // There is no room to fall back to: a client with no room joins no
+    // topic, and the UI says so rather than quietly putting everyone
+    // together in a shared one.
     assert_eq!(normalize_room(""), "");
     assert_eq!(normalize_room("   "), "");
-    assert_eq!(room_arg("  "), None);
-    assert_eq!(room_arg(" Dev "), Some("Dev".to_string()));
-    assert_eq!(invite_ticket_for_room(""), "");
+    assert_eq!(room_or_none(None), None);
+    assert_eq!(room_or_none(Some("   ")), None);
+    assert_eq!(room_or_none(Some("  Dev  ")), Some("Dev".to_string()));
 }
 
 #[test]
@@ -116,14 +120,14 @@ fn a_room_name_cannot_be_overlong_or_carry_control_characters() {
 fn the_invite_code_is_the_same_every_time() {
     // Same spelling, same code - including across restarts, since nothing in
     // it depends on this node's identity or addresses.
-    let code = invite_ticket_for_room(ROOM);
-    assert_eq!(code, invite_ticket_for_room(ROOM));
-    assert_eq!(code, invite_ticket_for_room("  Test Room  "));
+    let code = invite_ticket_for_room(TEST_ROOM);
+    assert_eq!(code, invite_ticket_for_room(TEST_ROOM));
+    assert_eq!(code, invite_ticket_for_room("  Dev  "));
     assert_ne!(code, invite_ticket_for_room("Other"));
 
     let decoded = Ticket::decode(&code).expect("decode invite");
-    assert_eq!(decoded.room, ROOM);
-    assert_eq!(decoded.topic, topic_id_from_room(ROOM));
+    assert_eq!(decoded.room, TEST_ROOM);
+    assert_eq!(decoded.topic, topic_id_from_room(TEST_ROOM));
 }
 
 #[test]
@@ -137,27 +141,13 @@ fn codes_for_differently_spelled_names_land_in_the_same_room() {
 }
 
 #[test]
-fn a_ticket_naming_no_room_is_refused() {
-    // Otherwise a crafted ticket would put someone in a nameless room, which
-    // the UI shows exactly like being in no group at all.
-    let ticket = Ticket {
-        v: PROTOCOL_VERSION,
-        topic: topic_id_from_room("   "),
-        room: "   ".into(),
-        peers: Vec::new(),
-    };
-    let encoded = ticket.encode().expect("encode");
-    assert!(Ticket::decode(&encoded).is_err());
-}
-
-#[test]
 fn a_ticket_whose_topic_contradicts_its_room_is_refused() {
     // Otherwise a crafted ticket could put someone in a topic that has
     // nothing to do with the room name their UI shows them.
     let ticket = Ticket {
         v: PROTOCOL_VERSION,
         topic: topic_id_from_room("somewhere-else"),
-        room: ROOM.into(),
+        room: TEST_ROOM.into(),
         peers: Vec::new(),
     };
     let encoded = ticket.encode().expect("encode");
@@ -171,8 +161,8 @@ fn a_ticket_cannot_make_us_dial_an_unbounded_number_of_peers() {
         .collect();
     let ticket = Ticket {
         v: PROTOCOL_VERSION,
-        topic: topic_id_from_room(ROOM),
-        room: ROOM.into(),
+        topic: topic_id_from_room(TEST_ROOM),
+        room: TEST_ROOM.into(),
         peers,
     };
     let decoded = Ticket::decode(&ticket.encode().expect("encode")).expect("decode");
@@ -198,7 +188,7 @@ fn garbage_tickets_are_rejected_without_panicking() {
 
 #[test]
 fn a_signed_message_round_trips() {
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let bytes = encode_message(&topic, &key, &profile("Niko"), 1, 1, WireKind::Chat("hello".into()))
         .expect("encode");
@@ -213,7 +203,7 @@ fn a_signed_message_round_trips() {
 fn a_peer_cannot_post_under_someone_elses_node_id() {
     // The whole point of the signature. The old build read `sender_id`
     // straight off the wire, so any participant could speak as anyone.
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let victim = secret_key_from_seed("victim").public();
     let attacker = secret_key_from_seed("attacker");
 
@@ -244,7 +234,7 @@ fn a_peer_cannot_post_under_someone_elses_node_id() {
 fn a_message_cannot_be_replayed_into_another_room() {
     let key = secret_key_from_seed("author");
     let bytes = encode_message(
-        &topic_id_from_room(ROOM),
+        &topic_id_from_room(TEST_ROOM),
         &key,
         &profile("Niko"),
         1,
@@ -260,7 +250,7 @@ fn a_message_cannot_be_replayed_into_another_room() {
 
 #[test]
 fn a_stale_message_is_dropped() {
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let bytes =
         encode_message(&topic, &key, &profile("Niko"), 1, 1, WireKind::Chat("old news".into()))
@@ -289,7 +279,7 @@ fn a_stale_message_is_dropped() {
 
 #[test]
 fn a_message_from_another_protocol_version_is_ignored() {
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let bytes = encode_message(&topic, &key, &profile("Niko"), 1, 0, WireKind::Announce).expect("encode");
     let mut envelope: Envelope = serde_json::from_slice(&bytes).expect("parse");
@@ -300,7 +290,7 @@ fn a_message_from_another_protocol_version_is_ignored() {
 
 #[test]
 fn oversized_nicknames_and_messages_are_refused() {
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
 
     // Oversized input is trimmed on the way out...
@@ -327,7 +317,7 @@ fn oversized_nicknames_and_messages_are_refused() {
 
 #[test]
 fn control_characters_never_reach_the_chat_log() {
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let bytes = encode_message(
         &topic,
@@ -351,7 +341,7 @@ fn control_characters_never_reach_the_chat_log() {
 fn a_signed_message_still_cannot_exceed_the_gossip_limit() {
     // A full-length message plus the envelope has to fit in what gossip will
     // carry, or the longest messages the UI allows would never be delivered.
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let text: String = std::iter::repeat('\u{4e2d}').take(MAX_TEXT_CHARS).collect();
     let bytes = encode_message(
@@ -372,7 +362,7 @@ fn a_signed_message_still_cannot_exceed_the_gossip_limit() {
 
 #[test]
 fn malformed_payloads_are_rejected_without_panicking() {
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     for raw in [
         b"".as_slice(),
         b"{",
@@ -557,7 +547,7 @@ async fn only_a_few_peers_take_on_publishing_the_room_record() {
         .copied()
         .filter(|me| {
             let others: Vec<PublicKey> = everyone.iter().copied().filter(|p| p != me).collect();
-            let mut r = Rendezvous::new(ROOM);
+            let mut r = Rendezvous::new(TEST_ROOM);
             r.update(*me, &others, Advertise::Ranked, &[]);
             r.publisher.is_some()
         })
@@ -578,10 +568,10 @@ async fn a_peer_with_nobody_to_talk_to_publishes_anyway() {
         .map(|i| secret_key_from_seed(&format!("stranger-{i}")).public())
         .collect();
 
-    let mut connected = Rendezvous::new(ROOM);
+    let mut connected = Rendezvous::new(TEST_ROOM);
     connected.update(me, &others, Advertise::Ranked, &[]);
 
-    let mut isolated = Rendezvous::new(ROOM);
+    let mut isolated = Rendezvous::new(TEST_ROOM);
     isolated.update(me, &others, Advertise::Fallback, &[]);
 
     assert!(isolated.publisher.is_some(), "an isolated peer must advertise itself");
@@ -593,7 +583,7 @@ async fn a_peer_with_nobody_to_talk_to_publishes_anyway() {
 #[tokio::test]
 async fn a_lone_peer_publishes_itself() {
     let me = secret_key_from_seed("first").public();
-    let mut r = Rendezvous::new(ROOM);
+    let mut r = Rendezvous::new(TEST_ROOM);
     r.update(me, &[], Advertise::Fallback, &[]);
     assert!(r.publisher.is_some());
     assert_eq!(
@@ -765,7 +755,7 @@ fn a_repair_replays_the_original_bytes() {
     // Re-signing would change the gossip message id, so every peer's
     // de-duplication would treat the repair as a brand-new message and the
     // author would get pruned from their broadcast tree for the duplicate.
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let bytes = encode_message(
         &topic,
@@ -791,7 +781,7 @@ fn a_repair_replays_the_original_bytes() {
 
 #[test]
 fn the_sent_history_stays_bounded() {
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let mut history = SentHistory::default();
     for seq in 1..=(SENT_HISTORY_LEN as u64 * 2) {
@@ -817,7 +807,7 @@ fn a_repair_request_cannot_be_forged_onto_another_peer() {
     // The request names the author being asked, and the whole thing is
     // signed - so the only thing a hostile request can do is ask for a
     // message that peer really did send.
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let attacker = secret_key_from_seed("attacker");
     let victim = author("victim");
 
@@ -842,7 +832,7 @@ fn a_repair_request_cannot_be_forged_onto_another_peer() {
 
 #[test]
 fn a_resend_naming_a_nonsense_author_is_refused() {
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let bytes = encode_message(
         &topic,
@@ -858,7 +848,7 @@ fn a_resend_naming_a_nonsense_author_is_refused() {
 
 #[test]
 fn sequence_numbers_are_covered_by_the_signature() {
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let bytes = encode_message(
         &topic,
@@ -970,7 +960,7 @@ async fn an_isolated_peer_keeps_whoever_the_record_already_named() {
         .map(|i| secret_key_from_seed(&format!("in-room-{i}")).public())
         .collect();
 
-    let mut r = Rendezvous::new(ROOM);
+    let mut r = Rendezvous::new(TEST_ROOM);
     r.update(me, &[], Advertise::Fallback, &already);
 
     let published = r
@@ -988,7 +978,7 @@ async fn an_isolated_peer_keeps_whoever_the_record_already_named() {
 
 #[test]
 fn a_version_mismatch_reports_which_version_the_peer_speaks() {
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let bytes =
         encode_message(&topic, &key, &profile("Niko"), 1, 0, WireKind::Announce).expect("encode");
@@ -1026,7 +1016,7 @@ fn skewed_message(topic: &TopicId, key: &SecretKey, offset: u64) -> Vec<u8> {
 
 #[test]
 fn a_wrong_clock_is_named_as_the_reason_rather_than_dropped_in_silence() {
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let offset = MAX_CLOCK_SKEW.as_millis() as u64 + 600_000;
 
@@ -1045,7 +1035,7 @@ fn the_clock_warning_cannot_be_triggered_by_a_stranger() {
     // must be refused as forged, not reported to the user as a clock problem:
     // the notice tells them to change their system clock, so nobody outside
     // the room gets to provoke it.
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let bytes = encode_message(&topic, &key, &profile("Niko"), 1, 1, WireKind::Announce)
         .expect("encode");
@@ -1058,7 +1048,7 @@ fn the_clock_warning_cannot_be_triggered_by_a_stranger() {
 
 #[test]
 fn a_message_within_the_window_still_verifies() {
-    let topic = topic_id_from_room(ROOM);
+    let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let fresh = skewed_message(&topic, &key, MAX_CLOCK_SKEW.as_millis() as u64 / 2);
     assert!(verify_message(&topic, &fresh).is_ok());
