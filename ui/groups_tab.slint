@@ -1,5 +1,5 @@
-import { Palette, LineEdit, Button, ScrollView } from "std-widgets.slint";
-import { Metrics, AppPalette, M3IconButton } from "theme.slint";
+import { Palette, Button, ScrollView } from "std-widgets.slint";
+import { Metrics, AppPalette, M3IconButton, M3LineEdit } from "theme.slint";
 import { GroupRow, PeerRow } from "types.slint";
 
 export component GroupsTab inherits ScrollView {
@@ -38,7 +38,7 @@ export component GroupsTab inherits ScrollView {
 
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            LineEdit {
+            M3LineEdit {
                 horizontal-stretch: 1;
                 placeholder-text: "New group name...";
                 text <=> root.new-group-input;
@@ -110,7 +110,7 @@ export component GroupsTab inherits ScrollView {
         Text { text: "Join via invite ticket or Peer ID:"; font-size: 11.5px; color: Palette.foreground.with-alpha(0.8); }
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            LineEdit {
+            M3LineEdit {
                 horizontal-stretch: 1;
                 placeholder-text: "p2pchat:... or NodeId";
                 text <=> root.connect-input;

@@ -202,7 +202,7 @@ impl AppState {
         let row = MessageRow {
             timestamp: current_time().into(),
             body: line.body,
-            font_size: if line.is_small { base_size * 0.8 } else { base_size },
+            font_size: base_size * line.scale.factor(),
             is_system,
             is_alert: kind == RowKind::Alert,
             author: author.into(),

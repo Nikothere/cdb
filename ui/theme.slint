@@ -1,4 +1,4 @@
-import { Palette } from "std-widgets.slint";
+import { Palette, LineEdit } from "std-widgets.slint";
 
 // Small set of extra semantic colors the Material "std-widgets" Palette
 // doesn't carry (it only exposes background/foreground/accent/border roles).
@@ -139,3 +139,92 @@ export component ColorSwatchPicker inherits VerticalLayout {
     }
 }
 
+// What a key types on a US layout, for layouts that keep their letters on the
+// same physical keys.
+//
+// Slint matches the editing shortcuts against the character a key produces
+// (see `InternalKeyEvent::shortcut` in i-slint-core), so with a Russian
+// layout active Ctrl+C arrives as Ctrl+с and nothing happens at all. ЙЦУКЕН
+// puts its letters on the same keys as QWERTY, so the letter each of those
+// keys types there names the same shortcut.
+export global KeyLayout {
+    public pure function latin(text: string) -> string {
+        if (text.to-lowercase() == "с") { return "c"; }
+        if (text.to-lowercase() == "м") { return "v"; }
+        if (text.to-lowercase() == "ч") { return "x"; }
+        if (text.to-lowercase() == "ф") { return "a"; }
+        if (text.to-lowercase() == "я") { return "z"; }
+        if (text.to-lowercase() == "н") { return "y"; }
+        return text.to-lowercase();
+    }
+}
+
+// A LineEdit whose editing shortcuts answer to a Russian layout as well as an
+// English one (see KeyLayout). Every text box in the app is one of these:
+// copy and paste have to work wherever the user is typing, and which layout
+// they happen to be in the middle of typing in is not something they should
+// have to think about.
+//
+// The keys are handled here for both layouts rather than only for the
+// Cyrillic ones, so the path that runs is the same one either way.
+export component M3LineEdit inherits HorizontalLayout {
+    in property <string> placeholder-text <=> edit.placeholder-text;
+    in property <bool> enabled <=> edit.enabled;
+    in property <bool> read-only <=> edit.read-only;
+    in-out property <string> text <=> edit.text;
+    out property <bool> has-focus: edit.has-focus;
+
+    callback accepted(text: string);
+    callback edited(text: string);
+    // Same contract as LineEdit's own: returning `accept` keeps the key from
+    // reaching the text box. Consulted after the editing shortcuts below.
+    callback key-pressed(event: KeyEvent) -> EventResult;
+
+    public function set-selection-offsets(anchor: int, focus: int) {
+        edit.set-selection-offsets(anchor, focus);
+    }
+
+    forward-focus: edit;
+
+    edit := LineEdit {
+        horizontal-stretch: 1;
+        accepted(t) => { root.accepted(t); }
+        edited(t) => { root.edited(t); }
+        key-pressed(event) => {
+            if (event.modifiers.control && !event.modifiers.shift) {
+                if (KeyLayout.latin(event.text) == "c") {
+                    edit.copy();
+                    return EventResult.accept;
+                }
+                if (KeyLayout.latin(event.text) == "a") {
+                    edit.select-all();
+                    return EventResult.accept;
+                }
+                if (!root.read-only && KeyLayout.latin(event.text) == "v") {
+                    edit.paste();
+                    return EventResult.accept;
+                }
+                if (!root.read-only && KeyLayout.latin(event.text) == "x") {
+                    edit.cut();
+                    return EventResult.accept;
+                }
+                if (!root.read-only && KeyLayout.latin(event.text) == "z") {
+                    edit.undo();
+                    return EventResult.accept;
+                }
+                if (!root.read-only && KeyLayout.latin(event.text) == "y") {
+                    edit.redo();
+                    return EventResult.accept;
+                }
+            }
+            // Redo is Ctrl+Shift+Z as well as the Ctrl+Y handled above, so
+            // whichever one the user learned elsewhere works here.
+            if (event.modifiers.control && event.modifiers.shift
+                && !root.read-only && KeyLayout.latin(event.text) == "z") {
+                edit.redo();
+                return EventResult.accept;
+            }
+            return root.key-pressed(event);
+        }
+    }
+}

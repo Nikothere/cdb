@@ -34,6 +34,12 @@ const REPLY_CLOSE: &str = "[/re]";
 /// How much of the quoted message a reply carries along.
 const MAX_QUOTE_CHARS: usize = 100;
 
+/// Markers that draw a whole line large: `$$like this$$`. The counterpart of
+/// the `-#` small-text prefix, and written as a wrapper rather than a prefix
+/// so the end of the big text is visible in the message box too.
+const LARGE_OPEN: &str = "$$";
+const LARGE_CLOSE: &str = "$$";
+
 /// Builds the line a reply goes out as.
 pub fn encode_reply(quote_author: &str, quote_text: &str, body: &str) -> String {
     // The markers are stripped from the quote, so the first `[/re]` in the
@@ -141,12 +147,33 @@ impl Room<'_> {
     pub const NONE: Room<'static> = Room { me: "", nicks: &[] };
 }
 
+/// How big a line is drawn, relative to the chat's own text size (markup
+/// can't carry an absolute size, so the caller works the size out from this).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scale {
+    /// The `-#` prefix.
+    Small,
+    Normal,
+    /// The `$$...$$` wrapper.
+    Large,
+}
+
+impl Scale {
+    /// What to multiply the chat's configured text size by.
+    pub fn factor(self) -> f32 {
+        match self {
+            Scale::Small => 0.8,
+            Scale::Normal => 1.0,
+            Scale::Large => 1.6,
+        }
+    }
+}
+
 /// One chat line, rendered.
 pub struct Line {
     pub body: slint::StyledText,
-    /// Whether the line used the `-#` small-text prefix (the caller derives
-    /// the row's absolute font size from it, since markup can't carry one).
-    pub is_small: bool,
+    /// How big the line asked to be drawn.
+    pub scale: Scale,
     /// Whether the line mentions the reader.
     pub mentions_me: bool,
 }
@@ -205,7 +232,7 @@ fn push_run(out: &mut String, text: &str, color: Option<u32>, dim: &dyn Fn(u32) 
 
 /// Builds the full "Nickname: message" styled-text run for one chat line.
 pub fn build_line(author: &str, nick_color: u32, text: &str, is_system: bool, room: &Room) -> Line {
-    let (md, body, is_small, mentions_me) = markup(author, nick_color, text, is_system, room, true);
+    let (md, body, scale, mentions_me) = markup(author, nick_color, text, is_system, room, true);
     let styled = slint::StyledText::from_markdown(&md)
         .or_else(|_| {
             // Colouring a mention cuts the body into runs, and a "**bold**"
@@ -217,11 +244,11 @@ pub fn build_line(author: &str, nick_color: u32, text: &str, is_system: bool, ro
             slint::StyledText::from_markdown(&md)
         })
         .unwrap_or_else(|_| slint::StyledText::from_plain_text(&format!("{author}: {body}")));
-    Line { body: styled, is_small, mentions_me }
+    Line { body: styled, scale, mentions_me }
 }
 
-/// The markup for one line, its plain body (for the fallback), whether the
-/// line was marked as small text and whether it mentions the reader.
+/// The markup for one line, its plain body (for the fallback), how big the
+/// line asked to be drawn and whether it mentions the reader.
 fn markup<'a>(
     author: &str,
     nick_color: u32,
@@ -229,13 +256,16 @@ fn markup<'a>(
     is_system: bool,
     room: &Room,
     color_mentions: bool,
-) -> (String, &'a str, bool, bool) {
-    let (body, is_small) = match text.strip_prefix("-#") {
-        Some(rest) => (rest.strip_prefix(' ').unwrap_or(rest), true),
-        None => (text, false),
+) -> (String, &'a str, Scale, bool) {
+    let (body, scale) = match text.strip_prefix("-#") {
+        Some(rest) => (rest.strip_prefix(' ').unwrap_or(rest), Scale::Small),
+        None => match strip_large(text) {
+            Some(inner) => (inner, Scale::Large),
+            None => (text, Scale::Normal),
+        },
     };
 
-    let dim = |c: u32| if is_small { shift(c, -35) } else { c };
+    let dim = |c: u32| if scale == Scale::Small { shift(c, -35) } else { c };
     let nick_hex = hex(dim(nick_color));
 
     // The message body carries no color of its own: it inherits the chat's
@@ -267,7 +297,18 @@ fn markup<'a>(
     } else {
         format!("{name_run} {body_run}")
     };
-    (md, body, is_small, mentions_me)
+    (md, body, scale, mentions_me)
+}
+
+/// The text inside the big-text markers, for a line written as `$$text$$`.
+///
+/// An empty wrapper (or one marker alone) is not big text: it is shown as
+/// written, the same way a lone reply marker is. The opening and closing
+/// markers are the same, so `strip_suffix` runs on what is left after the
+/// prefix - a line of just `$$` is not its own closing marker.
+fn strip_large(text: &str) -> Option<&str> {
+    let inner = text.trim().strip_prefix(LARGE_OPEN)?.strip_suffix(LARGE_CLOSE)?.trim();
+    (!inner.is_empty()).then_some(inner)
 }
 
 #[cfg(test)]
@@ -463,8 +504,61 @@ mod tests {
 
     #[test]
     fn small_prefix_is_stripped_and_flagged() {
-        let is_small = build_line("Niko", 0x64B4FF, "-# whisper", false, &Room::NONE).is_small;
-        assert!(is_small);
+        let scale = build_line("Niko", 0x64B4FF, "-# whisper", false, &Room::NONE).scale;
+        assert_eq!(scale, Scale::Small);
+    }
+
+    #[test]
+    fn the_big_text_wrapper_is_stripped_and_flagged() {
+        let line = build_line("Niko", 0x64B4FF, "$$LOOK HERE$$", false, &Room::NONE);
+        assert_eq!(line.scale, Scale::Large);
+        // The markers themselves are not part of what is shown.
+        let (md, _, _, _) = markup("Niko", 0x64B4FF, "$$LOOK HERE$$", false, &Room::NONE, true);
+        assert!(md.ends_with("LOOK HERE"), "{md}");
+
+        // Padding around the markers and inside them is allowed, and so is
+        // its absence - the markers are not words, so they need no spaces
+        // around them to be recognised.
+        for body in ["  $$ hello $$  ", "$$привет$$", "$$ привет $$"] {
+            assert_eq!(
+                build_line("Niko", 0x64B4FF, body, false, &Room::NONE).scale,
+                Scale::Large,
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn half_a_big_text_wrapper_is_just_text() {
+        for body in ["$$unterminated", "$$", "$$$$", "$$ $$", "costs 5$$", "plain"] {
+            let line = build_line("Niko", 0x64B4FF, body, false, &Room::NONE);
+            assert_eq!(line.scale, Scale::Normal, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn big_text_keeps_the_rest_of_the_dialect() {
+        // The wrapper is peeled off first, so what is inside is read as
+        // usual - OOC blue, mentions, emphasis and all.
+        let nicks = vec!["Niko".to_string()];
+        let room = Room { me: "Niko", nicks: &nicks };
+        let (md, _, scale, mentions_me) =
+            markup("Vasya", 0x64B4FF, "$$(( **hi** @Niko ))$$", false, &room, true);
+        assert_eq!(scale, Scale::Large);
+        assert!(mentions_me);
+        assert!(md.contains("<font color='#5a96f0'>(( **hi** </font>"), "{md}");
+        assert!(md.contains("<font color='#ffc46b'>@Niko</font>"), "{md}");
+    }
+
+    #[test]
+    fn a_full_length_big_line_still_fits_the_wire_limit() {
+        // The markers are the user's own typing, so they count against the
+        // thousand characters - but a line that long must still be a line
+        // peers accept once the app has wrapped it as a reply.
+        let typed = format!("$${}$$", "ы".repeat(crate::net::MAX_MESSAGE_CHARS - 4));
+        assert_eq!(typed_char_count(&typed), crate::net::MAX_MESSAGE_CHARS);
+        let line = encode_reply(&"n".repeat(crate::net::MAX_NICKNAME_CHARS), &"q".repeat(200), &typed);
+        assert!(line.chars().count() <= crate::net::MAX_TEXT_CHARS, "{}", line.chars().count());
     }
 }
 
