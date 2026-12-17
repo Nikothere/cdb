@@ -65,8 +65,19 @@ struct AppState {
     messages: Rc<VecModel<MessageRow>>,
     peers_model: Rc<VecModel<PeerRow>>,
     groups_model: Rc<VecModel<GroupRow>>,
+    /// The starred subset of `groups_model`, which is what the chat-tab strip
+    /// under the main tabs is drawn from.
+    bookmarks_model: Rc<VecModel<GroupRow>>,
 
     groups: Vec<String>,
+    /// Groups starred for the chat-tab strip, in the order they were starred.
+    /// Always a subset of `groups`: forgetting a group forgets its star too.
+    bookmarks: Vec<String>,
+    /// Colours the user put on authors from the chat's context menu, keyed by
+    /// `mark_key` (the lower-cased nickname). A list rather than a map
+    /// because it is small, kept in insertion order, and goes to the config
+    /// as pairs (see `config::Config::author_marks`).
+    author_marks: Vec<(String, u32)>,
     /// The group the user is in, or `None` when they are in none - which is
     /// where every launch starts, and where leaving a group puts them back.
     /// The UI shows "none" for it and closes the message box.
@@ -136,6 +147,8 @@ impl AppState {
             peer_seed: self.ui.get_peer_seed().to_string(),
             identity_key: self.identity_key_hex.clone(),
             groups: self.groups.clone(),
+            bookmarks: self.bookmarks.clone(),
+            author_marks: self.author_marks.clone(),
             // This build has no built-in room to leave behind.
             dropped_legacy_global: true,
             hotkey_bind: self.ui.get_hotkey_bind().to_string(),
@@ -174,6 +187,75 @@ impl AppState {
         self.rebuild_groups_model();
     }
 
+    /// The name an author mark is filed under: the nickname, folded the same
+    /// way `mentions::same_nick` folds it, so a mark put on "Niko" still
+    /// finds the lines "niko" writes.
+    fn mark_key(author: &str) -> String {
+        author.trim().to_lowercase()
+    }
+
+    /// The colour the user put on `author`, if they put one on them. System
+    /// lines are never marked: the app wrote them, not a person, and their
+    /// own colouring (an alert above all) is what they are read by.
+    fn author_mark(&self, author: &str, is_system: bool) -> Option<u32> {
+        if is_system {
+            return None;
+        }
+        let key = Self::mark_key(author);
+        self.author_marks
+            .iter()
+            .find(|(marked, _)| *marked == key)
+            .map(|(_, color)| *color)
+    }
+
+    /// Puts a colour on everything `author` writes, replacing whatever colour
+    /// they were marked with before, and re-tints the lines already in the
+    /// chat so the mark is not only on what they say next.
+    fn mark_author(&mut self, author: &str, color: u32) {
+        let key = Self::mark_key(author);
+        if key.is_empty() {
+            return;
+        }
+        match self.author_marks.iter_mut().find(|(marked, _)| *marked == key) {
+            Some(entry) => entry.1 = color,
+            None => self.author_marks.push((key, color)),
+        }
+        self.restyle_marked_rows();
+        self.save_config();
+    }
+
+    /// Takes the mark off `author` again.
+    fn unmark_author(&mut self, author: &str) {
+        let key = Self::mark_key(author);
+        let before = self.author_marks.len();
+        self.author_marks.retain(|(marked, _)| *marked != key);
+        if self.author_marks.len() == before {
+            return;
+        }
+        self.restyle_marked_rows();
+        self.save_config();
+    }
+
+    /// Walks the chat and re-reads every row's mark. Called after a mark is
+    /// added or removed: a row carries the colour as a value (the list is
+    /// what the UI draws from), so the rows already in it have to be told.
+    fn restyle_marked_rows(&mut self) {
+        for index in 0..self.messages.row_count() {
+            let Some(mut row) = self.messages.row_data(index) else { continue };
+            let mark = self.author_mark(&row.author.to_string(), row.is_system);
+            let marked = mark.is_some();
+            let mark_color = u32_to_color(mark.unwrap_or_default());
+            // Only write the row back when something about it actually
+            // changed: `set_row_data` makes the list re-lay-out the row.
+            if row.marked == marked && (!marked || row.mark_color == mark_color) {
+                continue;
+            }
+            row.marked = marked;
+            row.mark_color = mark_color;
+            self.messages.set_row_data(index, row);
+        }
+    }
+
     fn push_row(&mut self, author: &str, nick_color: u32, text: &str, is_system: bool) {
         // A line longer than anyone is allowed to type is not shown at all.
         // The limit is refused at the message box on the way out, so this
@@ -196,6 +278,7 @@ impl AppState {
         };
         let line = markdown::build_line(author, nick_color, body_text, is_system, &room);
         let base_size = self.ui.get_message_text_size();
+        let mark = self.author_mark(author, is_system);
         let row = MessageRow {
             timestamp: current_time().into(),
             body: line.body,
@@ -209,6 +292,8 @@ impl AppState {
             text: body_text.into(),
             quote: quote.unwrap_or_default().into(),
             mentions_me: line.mentions_me,
+            marked: mark.is_some(),
+            mark_color: u32_to_color(mark.unwrap_or_default()),
         };
         // Taken before the row lands, while the list still has the layout the
         // reader is looking at: someone who scrolled up to read something is
@@ -344,15 +429,37 @@ impl AppState {
 
     fn rebuild_groups_model(&mut self) {
         let current = self.room.clone().unwrap_or_default();
-        self.groups_model.set_vec(
-            self.groups
-                .iter()
-                .map(|g| GroupRow {
-                    name: g.clone().into(),
-                    is_current: !current.is_empty() && net::same_room(g, &current),
-                })
-                .collect::<Vec<_>>(),
-        );
+        let row = |g: &String| GroupRow {
+            name: g.clone().into(),
+            is_current: !current.is_empty() && net::same_room(g, &current),
+            bookmarked: self.is_bookmarked(g),
+        };
+        self.groups_model.set_vec(self.groups.iter().map(&row).collect::<Vec<_>>());
+        // Built from `bookmarks` rather than filtered out of `groups`, so the
+        // tabs sit in the order the user starred them.
+        self.bookmarks_model.set_vec(self.bookmarks.iter().map(&row).collect::<Vec<_>>());
+    }
+
+    fn is_bookmarked(&self, room: &str) -> bool {
+        self.bookmarks.iter().any(|b| net::same_room(b, room))
+    }
+
+    /// Stars a group for the chat-tab strip, or takes it off again.
+    fn toggle_bookmark(&mut self, name: &str) {
+        let name = net::normalize_room(name);
+        if name.is_empty() {
+            return;
+        }
+        if self.is_bookmarked(&name) {
+            self.bookmarks.retain(|b| !net::same_room(b, &name));
+        } else {
+            // A starred group has to be a group the user has: the strip is a
+            // shortcut into the list, not a second list of its own.
+            self.remember_group(&name);
+            self.bookmarks.push(name);
+        }
+        self.save_config();
+        self.rebuild_groups_model();
     }
 
     /// Adds a group to the saved list, unless it is already there under some
@@ -369,6 +476,8 @@ impl AppState {
     /// back to, so a row that is gone must not keep them in the room.
     fn forget_group(&mut self, name: &str) {
         self.groups.retain(|g| !net::same_room(g, name));
+        // A group that is gone has no tab in the strip either.
+        self.bookmarks.retain(|b| !net::same_room(b, name));
         self.save_config();
         // Redrawn now rather than on the way back from the network task, so
         // the row goes the moment it is clicked away.
@@ -825,10 +934,12 @@ fn main() -> Result<(), slint::PlatformError> {
     let messages: Rc<VecModel<MessageRow>> = Rc::new(VecModel::default());
     let peers_model: Rc<VecModel<PeerRow>> = Rc::new(VecModel::default());
     let groups_model: Rc<VecModel<GroupRow>> = Rc::new(VecModel::default());
+    let bookmarks_model: Rc<VecModel<GroupRow>> = Rc::new(VecModel::default());
     let mentions_model: Rc<VecModel<slint::SharedString>> = Rc::new(VecModel::default());
     ui.set_messages(slint::ModelRc::from(messages.clone()));
     ui.set_peers(slint::ModelRc::from(peers_model.clone()));
     ui.set_groups(slint::ModelRc::from(groups_model.clone()));
+    ui.set_bookmarks(slint::ModelRc::from(bookmarks_model.clone()));
     ui.set_mention_candidates(slint::ModelRc::from(mentions_model.clone()));
     let mentions_model_for_cancel = mentions_model.clone();
 
@@ -866,13 +977,40 @@ fn main() -> Result<(), slint::PlatformError> {
             groups.push(saved);
         }
     }
+    // The starred groups, kept in the order they were starred. Anything that
+    // is no longer in the list above is dropped: a tab in the strip has to
+    // lead to a group the user actually has.
+    let mut bookmarks: Vec<String> = Vec::new();
+    for saved in &cfg.bookmarks {
+        let saved = net::normalize_room(saved);
+        if saved.is_empty()
+            || !groups.iter().any(|g| net::same_room(g, &saved))
+            || bookmarks.iter().any(|b| net::same_room(b, &saved))
+        {
+            continue;
+        }
+        bookmarks.push(saved);
+    }
+    // The author marks, re-keyed on the way in so a hand-edited config whose
+    // nickname is capitalised still matches the lines that author writes.
+    let mut author_marks: Vec<(String, u32)> = Vec::new();
+    for (author, mark) in &cfg.author_marks {
+        let key = AppState::mark_key(author);
+        if key.is_empty() || author_marks.iter().any(|(known, _)| *known == key) {
+            continue;
+        }
+        author_marks.push((key, mark & 0xFF_FFFF));
+    }
 
     let state = Rc::new(RefCell::new(AppState {
         ui: ui.clone_strong(),
         messages,
         peers_model,
         groups_model,
+        bookmarks_model,
         groups,
+        bookmarks,
+        author_marks,
         room: None,
         peer_nicks: Vec::new(),
         mentions_model,
@@ -976,6 +1114,20 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let state = state.clone();
         ui.on_remove_group(move |name| state.borrow_mut().forget_group(&name));
+    }
+    {
+        let state = state.clone();
+        ui.on_toggle_bookmark(move |name| state.borrow_mut().toggle_bookmark(&name));
+    }
+    {
+        let state = state.clone();
+        ui.on_mark_author(move |author, c| {
+            state.borrow_mut().mark_author(&author, color_to_u32(c));
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_unmark_author(move |author| state.borrow_mut().unmark_author(&author));
     }
     {
         let state = state.clone();

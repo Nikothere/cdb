@@ -17,6 +17,9 @@ export component GroupsTab inherits ScrollView {
     callback join-group(name: string);
     callback leave-group();
     callback remove-group(name: string);
+    // Pins the group to the chat-tab strip under the main tabs (or unpins it),
+    // so getting back into it does not mean coming back here first.
+    callback toggle-bookmark(name: string);
     callback copy-invite();
     callback connect();
 
@@ -27,7 +30,7 @@ export component GroupsTab inherits ScrollView {
 
         Text { text: "Groups"; font-size: 16px; font-weight: 700; color: Palette.foreground; }
         Text {
-            text: "You start in no group at all, and can only chat inside one. Create a group below, join one from your list, or paste someone's invite code further down.";
+            text: "You start in no group at all, and can only chat inside one. Create a group below, join one from your list, or paste someone's invite code further down. Star a group to keep a tab for it under the main tabs.";
             font-size: 11px;
             color: Palette.foreground.with-alpha(0.65);
             wrap: word-wrap;
@@ -63,6 +66,15 @@ export component GroupsTab inherits ScrollView {
                     font-size: 12.5px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                }
+                // Bookmarking a group puts a tab for it under the main
+                // tabs; a filled star is one that is already up there.
+                M3IconButton {
+                    glyph: g.bookmarked ? "★" : "☆";
+                    glyph-color: g.bookmarked
+                        ? AppPalette.ping
+                        : Palette.foreground.with-alpha(0.55);
+                    clicked => { root.toggle-bookmark(g.name); }
                 }
                 if !g.is-current: Button {
                     text: "Join";

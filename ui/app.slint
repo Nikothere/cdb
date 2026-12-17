@@ -1,4 +1,4 @@
-import { Palette } from "std-widgets.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
 import { Metrics, M3IconButton, M3SegmentedItem, AppPalette } from "theme.slint";
 import { MessageRow, PeerRow, GroupRow } from "types.slint";
 import { ChatTab } from "chat_tab.slint";
@@ -48,6 +48,10 @@ export component AppWindow inherits Window {
     in-out property <[MessageRow]> messages: [];
     in-out property <[PeerRow]> peers: [];
     in-out property <[GroupRow]> groups: [];
+    // The groups starred in the Groups tab, in the order they were starred:
+    // the chat-tab strip under the main tabs is built from this, and is only
+    // there at all while something is in it.
+    in-out property <[GroupRow]> bookmarks: [];
     in-out property <string> new-group-input;
     in-out property <string> invite-ticket;
     in-out property <string> connect-input;
@@ -83,6 +87,8 @@ export component AppWindow inherits Window {
     // Drop a group from the user's own list (and leave it, if it is the one
     // they are in).
     callback remove-group(name: string);
+    // Star / unstar a group, which is what puts its tab in the strip below.
+    callback toggle-bookmark(name: string);
     callback copy-invite();
     callback connect-target();
     callback nickname-edited(text: string);
@@ -95,6 +101,8 @@ export component AppWindow inherits Window {
     callback x11-mode-toggled(v: bool);
     callback dark-theme-toggled(v: bool);
     callback copy-message(text: string);
+    callback mark-author(author: string, c: color);
+    callback unmark-author(author: string);
     callback input-edited(text: string);
     callback mention-picked(index: int);
     callback mention-cancelled();
@@ -230,6 +238,52 @@ export component AppWindow inherits Window {
             }
         }
 
+        // --- starred groups, as a second row of tabs ---
+        //
+        // Switching group is the one thing the Groups tab was needed for on
+        // every turn, so the groups worth coming back to get a tab of their
+        // own here. Nothing is starred to begin with, and then the row is not
+        // there at all.
+        if root.bookmarks.length > 0: Rectangle {
+            // Taller than the 28px tabs it holds: the ScrollView below keeps
+            // a strip at the bottom for the scrollbar track whether or not a
+            // bar is showing, and a tab drawn into it comes out clipped.
+            height: 46px;
+            background: Palette.alternate-background.with-alpha(0.35);
+
+            chat-tabs := ScrollView {
+                width: 100%;
+                height: 100%;
+                // One row that scrolls sideways when there are more starred
+                // groups than fit: the tabs keep their size instead of being
+                // squeezed down to nothing.
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                horizontal-scrollbar-policy: ScrollBarPolicy.as-needed;
+
+                HorizontalLayout {
+                    padding-left: Metrics.gap-sm;
+                    padding-right: Metrics.gap-sm;
+                    padding-top: 3px;
+                    padding-bottom: 3px;
+                    spacing: Metrics.gap-xs;
+                    alignment: start;
+
+                    for b in root.bookmarks: M3SegmentedItem {
+                        text: b.name;
+                        selected: b.is-current;
+                        clicked => {
+                            // Already in it: the tab is just the way back to
+                            // the chat, so don't rejoin and wipe the room.
+                            if (!b.is-current) {
+                                root.join-group(b.name);
+                            }
+                            root.active-tab = 0;
+                        }
+                    }
+                }
+            }
+        }
+
         Rectangle { height: 1px; background: Palette.border.with-alpha(0.25); }
 
         // --- tab content ---
@@ -256,6 +310,8 @@ export component AppWindow inherits Window {
                 send-message => { root.send-message(); }
                 toggle-ooc => { root.toggle-ooc(); }
                 copy-message(t) => { root.copy-message(t); }
+                mark-author(a, c) => { root.mark-author(a, c); }
+                unmark-author(a) => { root.unmark-author(a); }
                 input-edited(t) => { root.input-edited(t); }
                 mention-picked(i) => { root.mention-picked(i); }
                 mention-cancelled => { root.mention-cancelled(); }
@@ -276,6 +332,7 @@ export component AppWindow inherits Window {
                 join-group(name) => { root.join-group(name); }
                 leave-group => { root.leave-group(); }
                 remove-group(name) => { root.remove-group(name); }
+                toggle-bookmark(name) => { root.toggle-bookmark(name); }
                 copy-invite => { root.copy-invite(); }
                 connect => { root.connect-target(); }
             }

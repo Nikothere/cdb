@@ -33,6 +33,17 @@ pub struct Config {
     pub hotkey_bind: String,
     /// Rooms shown in the Groups tab, so the list is still there next launch.
     pub groups: Vec<String>,
+    /// The subset of [`Config::groups`] starred for the chat-tab strip under
+    /// the main tabs, in the order the user starred them.
+    pub bookmarks: Vec<String>,
+    /// Colours the user put on individual authors from the chat's context
+    /// menu ("Mark author"), keyed by the lower-cased nickname so the mark
+    /// survives the author capitalising their own name differently.
+    ///
+    /// A list of pairs rather than a map: TOML can only key a table with a
+    /// string, and a nickname is user-typed text that may hold anything
+    /// (dots above all, which TOML reads as nesting).
+    pub author_marks: Vec<(String, u32)>,
     /// Whether this file has been through the removal of the old built-in
     /// "Global" room.
     ///
@@ -59,6 +70,8 @@ impl Default for Config {
             identity_key: String::new(),
             hotkey_bind: "Alt+C".into(),
             groups: Vec::new(),
+            bookmarks: Vec::new(),
+            author_marks: Vec::new(),
             // False, not true: a file written before this field existed has
             // to be read as "not migrated yet", and that is exactly the file
             // the cleanup is for. A fresh config has no groups, so running
@@ -157,6 +170,8 @@ mod tests {
         assert_eq!(cfg.nick_color, 255);
         assert!(cfg.identity_key.is_empty());
         assert!(cfg.groups.is_empty());
+        assert!(cfg.bookmarks.is_empty());
+        assert!(cfg.author_marks.is_empty());
         // Untouched fields keep their defaults.
         assert_eq!(cfg.hotkey_bind, Config::default().hotkey_bind);
     }
@@ -166,10 +181,16 @@ mod tests {
         let mut cfg = Config::default();
         cfg.identity_key = "ab".repeat(32);
         cfg.groups = vec!["Dev".into(), "Raid".into()];
+        cfg.bookmarks = vec!["Raid".into()];
+        // A nickname TOML would otherwise read as a nested table, which is
+        // why the marks are pairs and not a map.
+        cfg.author_marks = vec![("mr. x".into(), 0xe57373), ("niko".into(), 0x64b5f6)];
         let text = toml::to_string_pretty(&cfg).expect("serialize");
         let back: Config = toml::from_str(&text).expect("deserialize");
         assert_eq!(back.identity_key, cfg.identity_key);
         assert_eq!(back.groups, cfg.groups);
+        assert_eq!(back.bookmarks, cfg.bookmarks);
+        assert_eq!(back.author_marks, cfg.author_marks);
     }
 
     #[cfg(unix)]
@@ -189,3 +210,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+

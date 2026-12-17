@@ -1,5 +1,5 @@
 import { Palette, LineEdit, Button, ScrollView } from "std-widgets.slint";
-import { Metrics, M3IconButton, AppPalette } from "theme.slint";
+import { Metrics, M3IconButton, AppPalette, AuthorMarks } from "theme.slint";
 import { MessageRow } from "types.slint";
 
 // One chat line. Laid out by hand (instead of with a HorizontalLayout) so the
@@ -13,8 +13,16 @@ component ChatRow inherits Rectangle {
 
     callback reply();
     callback copy();
+    // "Mark author" with a colour picked from the sub-menu, and the entry
+    // that takes the mark off again. Both act on the author of this row.
+    callback mark-author(c: color);
+    callback clear-mark();
 
-    property <length> gutter: root.hide-timestamp ? 0px : ts.preferred-width + Metrics.gap-sm;
+    // Room for the marked-author stripe down the left edge, taken out of the
+    // row rather than drawn over the timestamp.
+    property <length> mark-gutter: root.msg.marked ? 6px : 0px;
+    property <length> gutter: root.mark-gutter
+        + (root.hide-timestamp ? 0px : ts.preferred-width + Metrics.gap-sm);
     property <length> text-width: max(40px, root.available-width - root.gutter);
     property <bool> has-quote: root.msg.quote != "";
     // Height the quote line takes above the body, zero when there is none.
@@ -24,10 +32,14 @@ component ChatRow inherits Rectangle {
     height: root.quote-height + body.height + 2 * Metrics.gap-xs;
     // A line that pings the user is tinted, so it is not lost in a wall of
     // text that scrolled past while they were looking elsewhere; an alert is
-    // tinted red for the same reason, and wins over a ping.
+    // tinted red for the same reason, and wins over a ping. A marked author
+    // tints the row too, but comes last: it is a standing label the stripe
+    // below already carries, while the other two are about this one line.
     background: root.msg.is-alert
         ? AppPalette.danger.with-alpha(0.16)
-        : (root.msg.mentions-me ? AppPalette.ping.with-alpha(0.14) : transparent);
+        : (root.msg.mentions-me
+            ? AppPalette.ping.with-alpha(0.14)
+            : (root.msg.marked ? root.msg.mark-color.with-alpha(0.14) : transparent));
     border-radius: Metrics.radius-sm;
 
     // Right-click anywhere on the line. Selecting the text with the mouse
@@ -49,10 +61,41 @@ component ChatRow inherits Rectangle {
                 title: "Copy";
                 activated => { root.copy(); }
             }
+            MenuSeparator { }
+            // A sub-menu rather than a flat list of colours: picking one is a
+            // second question, asked only once "Mark author" is chosen.
+            Menu {
+                title: "Mark author";
+                // There is nobody to mark on a line the app wrote itself.
+                enabled: !root.msg.is-system;
+                for choice in AuthorMarks.choices: MenuItem {
+                    title: choice.name;
+                    activated => { root.mark-author(choice.value); }
+                }
+                MenuSeparator { }
+                MenuItem {
+                    title: "Remove mark";
+                    enabled: root.msg.marked;
+                    activated => { root.clear-mark(); }
+                }
+            }
+        }
+
+        // The marked author's colour, down the full height of the row: the
+        // tint behind the text is faint by necessity (the text has to stay
+        // readable on it), so the mark is carried here where it is plain.
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 3px;
+            height: 100%;
+            border-radius: 1.5px;
+            background: root.msg.mark-color;
+            visible: root.msg.marked;
         }
 
         ts := Text {
-            x: 0px;
+            x: root.mark-gutter;
             // Sits next to the message itself, not next to its quote.
             y: Metrics.gap-xs + root.quote-height;
             visible: !root.hide-timestamp;
@@ -135,6 +178,11 @@ export component ChatTab inherits VerticalLayout {
     callback send-message();
     callback toggle-ooc();
     callback copy-message(text: string);
+    // Put a colour on everything an author writes, or take it off again.
+    // Kept in Rust (AppState::author_marks), which is what re-tints the lines
+    // already in the chat and remembers the mark for the next launch.
+    callback mark-author(author: string, c: color);
+    callback unmark-author(author: string);
     // Every keystroke in the message box, so the offer above can follow it.
     callback input-edited(text: string);
     callback mention-picked(index: int);
@@ -269,6 +317,12 @@ export component ChatTab inherits VerticalLayout {
                 }
                 copy => {
                     root.copy-message(msg-row.text);
+                }
+                mark-author(c) => {
+                    root.mark-author(msg-row.author, c);
+                }
+                clear-mark => {
+                    root.unmark-author(msg-row.author);
                 }
             }
         }

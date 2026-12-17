@@ -1,4 +1,5 @@
 import { Palette } from "std-widgets.slint";
+import { MarkColor } from "types.slint";
 
 // Small set of extra semantic colors the Material "std-widgets" Palette
 // doesn't carry (it only exposes background/foreground/accent/border roles).
@@ -12,6 +13,27 @@ export global AppPalette {
     // in src/markdown.rs), used here for the tint on the row it sits on and
     // for the "you were mentioned" bar.
     out property <color> ping: Palette.color-scheme == ColorScheme.dark ? #ffc46b : #a35d00;
+}
+
+// The colours offered under the chat context menu's "Mark author" sub-menu.
+// Kept here, next to the rest of the palette, because the menu only carries
+// the colour the user picked: the names are what the sub-menu reads like, and
+// the values are what tints every row that author wrote.
+export global AuthorMarks {
+    out property <[MarkColor]> choices: [
+        { name: "Red", value: #e57373 },
+        { name: "Orange", value: #ffb74d },
+        { name: "Yellow", value: #ffd54f },
+        { name: "Green", value: #81c784 },
+        { name: "Teal", value: #4db6ac },
+        { name: "Cyan", value: #4dd0e1 },
+        { name: "Blue", value: #64b5f6 },
+        { name: "Indigo", value: #7986cb },
+        { name: "Purple", value: #ba68c8 },
+        { name: "Pink", value: #f06292 },
+        { name: "Brown", value: #a1887f },
+        { name: "Grey", value: #90a4ae },
+    ];
 }
 
 export global Metrics {

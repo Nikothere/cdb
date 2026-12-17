@@ -23,6 +23,12 @@ export struct MessageRow {
     // Whether the message has an "@nickname" naming the user: the row is
     // tinted so a ping is not missed in a wall of text.
     mentions-me: bool,
+    // Whether this row's author carries a mark the user put on them from the
+    // chat's context menu ("Mark author"), and the colour they picked for it.
+    // Filled in from Rust (see AppState::author_marks), which keeps the marks
+    // and writes them to the config.
+    marked: bool,
+    mark-color: color,
 }
 
 export struct PeerRow {
@@ -32,4 +38,13 @@ export struct PeerRow {
 export struct GroupRow {
     name: string,
     is-current: bool,
+    // Whether the group is pinned to the chat-tab strip under the main tabs,
+    // toggled with the bookmark icon in the Groups tab.
+    bookmarked: bool,
+}
+
+// One entry in the "Mark author" colour sub-menu.
+export struct MarkColor {
+    name: string,
+    value: color,
 }
