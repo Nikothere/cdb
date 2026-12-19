@@ -377,6 +377,7 @@ fn two_clients_meet_without_a_ticket() {
         .send(crate::net::NetCommand::SendMessage {
             profile: clients[0].profile(),
             text: text.clone(),
+            mid: crate::net::new_message_id(),
         })
         .expect("send");
 
@@ -442,6 +443,7 @@ fn thirty_clients_share_one_room() {
             .send(crate::net::NetCommand::SendMessage {
                 profile: client.profile(),
                 text,
+                mid: crate::net::new_message_id(),
             })
             .expect("send");
     }
@@ -575,6 +577,7 @@ fn a_newcomer_joins_a_settled_room_quickly() {
         .send(crate::net::NetCommand::SendMessage {
             profile: clients[last].profile(),
             text: text.clone(),
+            mid: crate::net::new_message_id(),
         })
         .expect("send");
     let delivered = room::wait_until(&mut clients, Duration::from_secs(30), "deliver", |c| {

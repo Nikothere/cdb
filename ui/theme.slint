@@ -1,5 +1,5 @@
 import { Palette } from "std-widgets.slint";
-import { MarkColor } from "types.slint";
+import { MarkColor, TimeoutChoice, GrantChoice } from "types.slint";
 
 // Small set of extra semantic colors the Material "std-widgets" Palette
 // doesn't carry (it only exposes background/foreground/accent/border roles).
@@ -33,6 +33,32 @@ export global AuthorMarks {
         { name: "Pink", value: #f06292 },
         { name: "Brown", value: #a1887f },
         { name: "Grey", value: #90a4ae },
+    ];
+}
+
+// The lengths the Admin panel offers a timeout in. "Until lifted" is zero
+// seconds, which is how Rust spells an open-ended one.
+export global Timeouts {
+    out property <[TimeoutChoice]> choices: [
+        { name: "1 minute", seconds: 60 },
+        { name: "5 minutes", seconds: 300 },
+        { name: "30 minutes", seconds: 1800 },
+        { name: "1 hour", seconds: 3600 },
+        { name: "5 hours", seconds: 18000 },
+        { name: "24 hours", seconds: 86400 },
+        { name: "Until lifted", seconds: 0 },
+    ];
+}
+
+// How long an appointment lasts, as the root is offered it. Short by
+// design: an appointment that is re-issued is one that can be ended by
+// simply not re-issuing it.
+export global Grants {
+    out property <[GrantChoice]> choices: [
+        { name: "1 day", seconds: 86400 },
+        { name: "7 days", seconds: 604800 },
+        { name: "30 days", seconds: 2592000 },
+        { name: "Until revoked", seconds: 0 },
     ];
 }
 

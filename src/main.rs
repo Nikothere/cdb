@@ -1,3 +1,4 @@
+mod admin;
 mod color;
 mod config;
 mod keybind;
@@ -17,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
+use admin::{AdminAction, AdminCert};
 use color::{color_to_u32, u32_to_color};
 use net::{NetCommand, NetEvent, PeerSnapshot, Profile, short_id};
 use slint::{Model, VecModel};
@@ -60,6 +62,58 @@ thread_local! {
 /// wake-up.
 static WAKE_QUEUED: AtomicBool = AtomicBool::new(false);
 
+/// An order the Admin panel has started but cannot send until the user has
+/// typed the missing part of it.
+#[derive(Debug, Clone)]
+enum PendingAdmin {
+    Rename { target: String },
+    Timeout { target: String, seconds: u64 },
+    Untimeout { target: String },
+    Unadmin { target: String },
+}
+
+/// A timeout this client is under.
+#[derive(Debug, Clone)]
+struct AdminTimeout {
+    /// When it runs out, `None` for "until an admin lifts it".
+    until: Option<Instant>,
+    reason: String,
+}
+
+impl AdminTimeout {
+    /// What to say when a message is refused because of it, or `None` once
+    /// it has run out.
+    fn refusal(&self) -> Option<String> {
+        let mut notice = match self.until {
+            None => "You are timed out by an administrator until it is lifted.".to_string(),
+            Some(until) => {
+                let left = until.checked_duration_since(Instant::now())?;
+                if left.is_zero() {
+                    return None;
+                }
+                format!(
+                    "You are timed out by an administrator for another {}.",
+                    approx_duration(left)
+                )
+            }
+        };
+        if !self.reason.is_empty() {
+            notice.push_str(&format!(" Reason: {}", self.reason));
+        }
+        Some(notice)
+    }
+}
+
+/// A duration in round words, for the line above.
+fn approx_duration(left: Duration) -> String {
+    let secs = left.as_secs() + 1;
+    match secs {
+        0..=90 => format!("{secs}s"),
+        91..=5400 => format!("{} min", secs.div_ceil(60)),
+        _ => format!("{} h", secs.div_ceil(3600)),
+    }
+}
+
 struct AppState {
     ui: AppWindow,
     messages: Rc<VecModel<MessageRow>>,
@@ -99,6 +153,37 @@ struct AppState {
     last_identity_change: Option<Instant>,
     recent_sends: Vec<Instant>,
     timeout_until: Option<Instant>,
+
+    /// The administrative order waiting on the dialog, if one is open: the
+    /// Admin panel's entries that need something typed (a nickname, a
+    /// reason) ask first and send afterwards.
+    pending_admin: Option<PendingAdmin>,
+    /// The timeout an admin put on this client, if any. Kept so the message
+    /// box can say why it is refusing, and for how much longer.
+    ///
+    /// Only half of the enforcement, and the polite half: the network task
+    /// refuses to send while it stands, and every other client drops what
+    /// this one says anyway (see `Session::mutes`).
+    admin_timeout: Option<AdminTimeout>,
+    /// Every timeout currently in force, as last heard: node id, when it
+    /// runs out (Unix milliseconds, `0` for "until an admin lifts it") and
+    /// the reason. Mirrored into the config so a restart does not wipe them
+    /// (see `Config::admin_timeouts`).
+    admin_timeouts: Vec<(String, i64, String)>,
+    /// This client's own node id, known before the network comes up, so a
+    /// timeout restored from the config can be recognised as ours.
+    own_id: String,
+    /// The certificate appointing this client an administrator, if the root
+    /// appointed it. `None` in the root's own build, which needs no
+    /// certificate and never loses the panel.
+    admin_cert: Option<AdminCert>,
+    /// Administrators this client has heard removed, by node id, mirrored
+    /// into the config (see `Config::revoked_admins`).
+    revoked_admins: Vec<String>,
+    /// Watches an appointment's expiry, so the panel goes away when the
+    /// certificate does rather than at the next restart. Only runs while
+    /// there is a certificate to watch.
+    admin_expiry_timer: slint::Timer,
 
     /// Coalesces the "scroll to the newest message" request: one timer
     /// restarted per message instead of one timer created per message.
@@ -149,6 +234,13 @@ impl AppState {
             groups: self.groups.clone(),
             bookmarks: self.bookmarks.clone(),
             author_marks: self.author_marks.clone(),
+            admin_timeouts: self.admin_timeouts.clone(),
+            admin_cert: self
+                .admin_cert
+                .as_ref()
+                .map(admin::encode_cert)
+                .unwrap_or_default(),
+            revoked_admins: self.revoked_admins.clone(),
             // This build has no built-in room to leave behind.
             dropped_legacy_global: true,
             hotkey_bind: self.ui.get_hotkey_bind().to_string(),
@@ -157,13 +249,13 @@ impl AppState {
     }
 
     fn push_system(&mut self, text: impl Into<String>) {
-        self.push_row("System", SYSTEM_COLOR, &text.into(), true);
+        self.push_row("System", SYSTEM_COLOR, &text.into(), true, "", "");
     }
 
     /// A system line the user is meant to act on, in red: it says why
     /// something they tried did not happen.
     fn push_alert(&mut self, text: impl Into<String>) {
-        self.push_row("System", ALERT_COLOR, &text.into(), true);
+        self.push_row("System", ALERT_COLOR, &text.into(), true, "", "");
     }
 
     /// Records which group the user is in (`None` for none at all) and tells
@@ -256,7 +348,20 @@ impl AppState {
         }
     }
 
-    fn push_row(&mut self, author: &str, nick_color: u32, text: &str, is_system: bool) {
+    /// Appends one line to the chat.
+    ///
+    /// `author_id` and `mid` are what the Admin panel acts on - the author's
+    /// node id and the message's own id - and are empty on a line the app
+    /// wrote itself, which is what leaves the panel closed on it.
+    fn push_row(
+        &mut self,
+        author: &str,
+        nick_color: u32,
+        text: &str,
+        is_system: bool,
+        author_id: &str,
+        mid: &str,
+    ) {
         // A line longer than anyone is allowed to type is not shown at all.
         // The limit is refused at the message box on the way out, so this
         // only ever catches a peer who worked around it on their side.
@@ -289,6 +394,8 @@ impl AppState {
             // drawn in ChatRow, which cannot read the markup's colours).
             is_alert: is_system && nick_color == ALERT_COLOR,
             author: author.into(),
+            author_id: author_id.into(),
+            mid: mid.into(),
             text: body_text.into(),
             quote: quote.unwrap_or_default().into(),
             mentions_me: line.mentions_me,
@@ -515,8 +622,8 @@ impl AppState {
                 NetEvent::PeersUpdated { peers } => {
                     self.set_peers(peers);
                 }
-                NetEvent::MessageReceived { author, text, visual, .. } => {
-                    self.push_row(&author, visual.nick_color, &text, false);
+                NetEvent::MessageReceived { author, author_id, mid, text, visual } => {
+                    self.push_row(&author, visual.nick_color, &text, false, &author_id, &mid);
                 }
                 NetEvent::RoomSwitched { room, invite_ticket } => {
                     self.ui.set_invite_ticket(invite_ticket.into());
@@ -537,11 +644,419 @@ impl AppState {
                     }
                     self.push_alert(NO_GROUP_NOTICE);
                 }
+                NetEvent::AdminRightsChanged { is_admin, cert } => {
+                    // The network task is the one that saw the order; this
+                    // is the config's copy and the panel catching up. The
+                    // chat line for it is written where the order is
+                    // applied, so nothing is said twice.
+                    let _ = is_admin;
+                    self.admin_cert = cert;
+                    self.refresh_admin_rights();
+                    self.save_config();
+                }
+                NetEvent::AdminApplied { action, targets_me, target_label } => {
+                    self.apply_admin(action, targets_me, &target_label);
+                }
                 NetEvent::SystemMessage(msg) => {
                     self.push_system(msg);
                 }
             }
         }
+    }
+
+    // ---------------------------------------------------------------
+    // Admin panel
+    // ---------------------------------------------------------------
+
+    /// Whether this client may give orders at all: the root always may, and
+    /// an appointed administrator may while their certificate lasts.
+    fn is_admin(&self) -> bool {
+        admin::is_root() || self.admin_cert.is_some()
+    }
+
+    /// Tells the UI whether to offer the Admin panel, and keeps the expiry
+    /// watch in step with the certificate.
+    ///
+    /// The root's build takes the first branch for good: there is no
+    /// certificate to run out, and nothing on the wire that can take the
+    /// panel away.
+    fn refresh_admin_rights(&mut self) {
+        let is_admin = self.is_admin();
+        self.ui.set_is_admin(is_admin);
+        self.ui.set_is_root(admin::is_root());
+
+        let Some(cert) = self.admin_cert.clone() else {
+            self.admin_expiry_timer.stop();
+            return;
+        };
+        if cert.expires == admin::CERT_UNTIL_REVOKED {
+            self.admin_expiry_timer.stop();
+            return;
+        }
+        // Checked on a timer rather than computed once: an appointment that
+        // runs out while the app is open has to close the panel then, not
+        // at the next launch. A minute's granularity is plenty for
+        // something measured in days.
+        let ui = self.ui.clone_strong();
+        let expires = cert.expires;
+        self.admin_expiry_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_secs(60),
+            move || {
+                if now_millis() as u64 >= expires {
+                    ui.set_is_admin(admin::is_root());
+                }
+            },
+        );
+    }
+
+    /// Puts an order on the wire, where this client is allowed to give one.
+    ///
+    /// The checks here are only so the refusal reads properly: a client
+    /// without the root key or a certificate cannot sign anything others
+    /// would obey, whatever it sends (see `src/admin.rs`).
+    fn send_admin_order(&mut self, action: AdminAction) {
+        if !self.is_admin() {
+            self.push_alert("You are not an administrator.");
+            return;
+        }
+        if action.requires_root() && !admin::is_root() {
+            self.push_alert(
+                "Only the root administrator can appoint or remove administrators.",
+            );
+            return;
+        }
+        if self.room.is_none() {
+            self.push_alert("You are not in a group - the order was not given.");
+            return;
+        }
+        let _ = self.cmd_tx.send(NetCommand::AdminOrder {
+            profile: self.profile(),
+            action,
+        });
+    }
+
+    /// Opens the one dialog the Admin panel has, for an order that needs
+    /// something typed before it can go out.
+    fn open_admin_dialog(
+        &mut self,
+        pending: PendingAdmin,
+        title: String,
+        hint: &str,
+        placeholder: &str,
+        confirm: &str,
+    ) {
+        if !self.is_admin() {
+            return;
+        }
+        self.pending_admin = Some(pending);
+        self.ui.set_admin_dialog_title(title.into());
+        self.ui.set_admin_dialog_hint(hint.into());
+        self.ui.set_admin_dialog_placeholder(placeholder.into());
+        self.ui.set_admin_dialog_confirm_text(confirm.into());
+        self.ui.set_admin_dialog_input("".into());
+        // The dialog takes the keyboard itself as it appears (see its
+        // `init` in app.slint).
+        self.ui.set_admin_dialog_open(true);
+    }
+
+    /// Turns what was typed into the order that was waiting for it.
+    fn confirm_admin_dialog(&mut self, text: String) {
+        let Some(pending) = self.pending_admin.take() else { return };
+        let text = text.trim().to_string();
+        let action = match pending {
+            PendingAdmin::Rename { target } => {
+                // A rename has to say what to. The rest of the order is
+                // still in hand, so say so rather than sending an order that
+                // would blank somebody's name.
+                let nickname = net::sanitize_line(&text, net::MAX_NICKNAME_CHARS);
+                if nickname.is_empty() {
+                    self.push_alert("A nickname cannot be empty - nobody was renamed.");
+                    return;
+                }
+                AdminAction::SetNickname { target, nickname }
+            }
+            // A reason is worth having and never required: a timeout with
+            // nothing typed is still a timeout.
+            PendingAdmin::Timeout { target, seconds } => AdminAction::Timeout {
+                target,
+                seconds,
+                reason: net::sanitize_line(&text, admin::MAX_REASON_CHARS),
+            },
+            PendingAdmin::Untimeout { target } => AdminAction::ClearTimeout {
+                target,
+                reason: net::sanitize_line(&text, admin::MAX_REASON_CHARS),
+            },
+            PendingAdmin::Unadmin { target } => AdminAction::RevokeAdmin {
+                target,
+                reason: net::sanitize_line(&text, admin::MAX_REASON_CHARS),
+            },
+        };
+        self.send_admin_order(action);
+    }
+
+    /// Carries out an order the network task has already checked and
+    /// enforced: the part of it that is on screen.
+    fn apply_admin(&mut self, action: AdminAction, targets_me: bool, target_label: &str) {
+        // "you" where the order names the reader, so a line about them is
+        // not written in the third person.
+        let who = if targets_me { "you" } else { target_label };
+        match action {
+            AdminAction::DeleteMessage { mid } => {
+                if self.delete_message(&mid) {
+                    self.push_system("A message was deleted by an administrator.");
+                }
+            }
+            AdminAction::SetNickname { nickname, .. } => {
+                if targets_me {
+                    // Applied at the source: the name goes out on the next
+                    // announcement, so everyone else learns it the ordinary
+                    // way rather than having to be told twice.
+                    self.ui.set_nickname(nickname.clone().into());
+                    self.save_config();
+                    self.send_announce();
+                    self.push_alert(format!(
+                        "An administrator changed your nickname to '{nickname}'."
+                    ));
+                } else {
+                    self.push_system(format!(
+                        "An administrator changed {who}'s nickname to '{nickname}'."
+                    ));
+                }
+            }
+            AdminAction::SetNickColor { color, .. } => {
+                if targets_me {
+                    self.ui.set_nick_color(u32_to_color(color));
+                    self.save_config();
+                    self.send_announce();
+                    self.push_alert("An administrator changed the colour of your nickname.");
+                } else {
+                    self.push_system(format!(
+                        "An administrator changed the colour of {who}'s nickname."
+                    ));
+                }
+            }
+            AdminAction::Timeout { ref target, seconds, ref reason } => {
+                self.remember_timeout(target, seconds, reason);
+                let reason = reason.clone();
+                let how_long = admin::duration_label(seconds);
+                let because = if reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Reason: {reason}")
+                };
+                if targets_me {
+                    self.admin_timeout = Some(AdminTimeout {
+                        until: (seconds != admin::TIMEOUT_UNTIL_LIFTED)
+                            .then(|| Instant::now() + Duration::from_secs(seconds)),
+                        reason: reason.clone(),
+                    });
+                    self.push_alert(format!(
+                        "An administrator timed you out ({how_long}). You cannot send \
+                         messages until it ends.{because}"
+                    ));
+                } else {
+                    self.push_system(format!(
+                        "An administrator timed {who} out ({how_long}).{because}"
+                    ));
+                }
+            }
+            AdminAction::GrantAdmin { ref cert } => {
+                // A fresh appointment cancels any revocation of that key:
+                // the list is of people whose rights were taken back, and
+                // this one's were given again.
+                let key = cert.key.clone();
+                self.revoked_admins.retain(|id| *id != key);
+                let how_long = if cert.expires == admin::CERT_UNTIL_REVOKED {
+                    "until it is revoked".to_string()
+                } else {
+                    format!(
+                        "for {}",
+                        admin::duration_label(
+                            (cert.expires.saturating_sub(cert.issued)) / 1000
+                        )
+                    )
+                };
+                if targets_me {
+                    // The network task has already taken the certificate;
+                    // this keeps it for the next launch.
+                    self.admin_cert = Some(cert.clone());
+                    self.refresh_admin_rights();
+                    self.push_alert(format!(
+                        "You were made an administrator {how_long}. Right-click a \
+                         message for the Admin panel."
+                    ));
+                } else {
+                    self.push_system(format!(
+                        "{} was made an administrator {how_long}.",
+                        cert.name
+                    ));
+                }
+                self.save_config();
+            }
+            AdminAction::RevokeAdmin { ref target, ref reason } => {
+                if !self.revoked_admins.iter().any(|id| id == target) {
+                    self.revoked_admins.push(target.clone());
+                }
+                let because = if reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Reason: {reason}")
+                };
+                if targets_me {
+                    self.admin_cert = None;
+                    self.refresh_admin_rights();
+                    // The root cannot lose its own rights, whatever is on
+                    // the wire: they are the key in the binary.
+                    if admin::is_root() {
+                        self.push_system(format!(
+                            "An order removed your appointment, which the root \
+                             administrator does not have.{because}"
+                        ));
+                    } else {
+                        self.push_alert(format!(
+                            "You are no longer an administrator.{because}"
+                        ));
+                    }
+                } else {
+                    self.push_system(format!(
+                        "{who} is no longer an administrator.{because}"
+                    ));
+                }
+                self.save_config();
+            }
+            AdminAction::ClearTimeout { ref target, ref reason } => {
+                self.admin_timeouts.retain(|(id, _, _)| id != target);
+                self.save_config();
+                let because = if reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Reason: {reason}")
+                };
+                if targets_me {
+                    self.admin_timeout = None;
+                    self.push_system(format!(
+                        "An administrator lifted your timeout.{because}"
+                    ));
+                } else {
+                    self.push_system(format!(
+                        "An administrator lifted {who}'s timeout.{because}"
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Writes a timeout down, so that closing the app is not a way out of
+    /// it (see `Config::admin_timeouts`).
+    fn remember_timeout(&mut self, target: &str, seconds: u64, reason: &str) {
+        let deadline = if seconds == admin::TIMEOUT_UNTIL_LIFTED {
+            0
+        } else {
+            // Saturating: a timeout long enough to overflow this is one
+            // nobody will outlive anyway.
+            now_millis().saturating_add((seconds as i64).saturating_mul(1000))
+        };
+        self.admin_timeouts.retain(|(id, _, _)| id != target);
+        self.admin_timeouts.push((target.to_string(), deadline, reason.to_string()));
+        self.save_config();
+    }
+
+    /// Puts the timeouts remembered from the last run back in force: the
+    /// network task enforces them on everyone else, and one naming this
+    /// client closes its own message box again.
+    ///
+    /// Expired ones are dropped here rather than kept and ignored, so the
+    /// list does not grow forever.
+    fn restore_timeouts(&mut self) {
+        let now = now_millis();
+        let before = self.admin_timeouts.len();
+        self.admin_timeouts
+            .retain(|(_, deadline, _)| *deadline == 0 || *deadline > now);
+        // Written back whether or not anything is left to restore: the point
+        // of the pruning is that the list does not keep what has run out.
+        if self.admin_timeouts.len() != before {
+            self.save_config();
+        }
+
+        let mutes: Vec<(String, Option<u64>)> = self
+            .admin_timeouts
+            .iter()
+            .map(|(id, deadline, _)| {
+                let left = (*deadline != 0)
+                    .then(|| deadline.saturating_sub(now).max(0) as u64 / 1000);
+                (id.clone(), left)
+            })
+            .collect();
+
+        if let Some((_, deadline, reason)) = self
+            .admin_timeouts
+            .iter()
+            .find(|(id, _, _)| *id == self.own_id)
+        {
+            let left = (*deadline != 0)
+                .then(|| Duration::from_millis(deadline.saturating_sub(now).max(0) as u64));
+            self.admin_timeout = Some(AdminTimeout {
+                until: left.map(|left| Instant::now() + left),
+                reason: reason.clone(),
+            });
+        }
+
+        if mutes.is_empty() {
+            return;
+        }
+        let _ = self.cmd_tx.send(NetCommand::RestoreTimeouts { mutes });
+    }
+
+    /// Puts back what the config remembers about administrators: this
+    /// client's own appointment, and the removals it has heard.
+    ///
+    /// The certificate is re-checked here and again in the network task, so
+    /// an expired one is dropped rather than carried around, and a
+    /// hand-written one never counts at all.
+    fn restore_admin_state(&mut self) {
+        if let Some(cert) = self.admin_cert.clone() {
+            if !admin::verify_cert(&cert, now_millis() as u64) || cert.key != self.own_id {
+                self.admin_cert = None;
+                self.save_config();
+            }
+        }
+        let _ = self.cmd_tx.send(NetCommand::RestoreAdminState {
+            cert: self.admin_cert.as_ref().map(admin::encode_cert),
+            revoked: self.revoked_admins.clone(),
+        });
+        self.refresh_admin_rights();
+    }
+
+    /// Takes one message out of the chat, wherever it is in the history.
+    /// Says whether there was one to take out: a client that never received
+    /// the line has nothing to delete and nothing to report.
+    fn delete_message(&mut self, mid: &str) -> bool {
+        if mid.is_empty() {
+            return false;
+        }
+        let found = (0..self.messages.row_count()).find(|index| {
+            self.messages
+                .row_data(*index)
+                .is_some_and(|row| row.mid == mid)
+        });
+        match found {
+            Some(index) => {
+                self.messages.remove(index);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The reason the message box is refusing, while an admin's timeout is
+    /// on this client. Forgets a timeout that has run out.
+    fn admin_timeout_refusal(&mut self) -> Option<String> {
+        let refusal = self.admin_timeout.as_ref()?.refusal();
+        if refusal.is_none() {
+            self.admin_timeout = None;
+        }
+        refusal
     }
 
     fn join_room(&mut self, room: String) {
@@ -691,6 +1206,14 @@ impl AppState {
             return;
         }
 
+        // Under an administrator's timeout. Said here, where the user can
+        // see why nothing is going out, and left in the box so it can be
+        // sent once the timeout ends.
+        if let Some(refusal) = self.admin_timeout_refusal() {
+            self.push_alert(refusal);
+            return;
+        }
+
         // The typing limit. Refused rather than quietly cut short, and said
         // out loud only here: nothing goes out, so nobody else sees a word of
         // it. The counter beside the box has been showing this number all
@@ -728,12 +1251,21 @@ impl AppState {
 
         let author = self.effective_nickname();
         let nick_color = color_to_u32(self.ui.get_nick_color());
-        self.push_row(&author, nick_color, &text, false);
+        // Minted here rather than in the network task because the sender
+        // sees their own line before the network does, and both copies have
+        // to carry the same id for a deletion to reach them both.
+        let mid = net::new_message_id();
+        let author_id = self.ui.get_peer_id().to_string();
+        self.push_row(&author, nick_color, &text, false, &author_id, &mid);
         // Whatever the user was reading, their own line is what they want to
         // see now.
         self.ui.invoke_chat_pin_bottom();
 
-        let _ = self.cmd_tx.send(NetCommand::SendMessage { profile: self.profile(), text });
+        let _ = self.cmd_tx.send(NetCommand::SendMessage {
+            profile: self.profile(),
+            text,
+            mid,
+        });
         self.clear_message_input();
         self.clear_reply();
         self.leave_typing_mode();
@@ -748,6 +1280,14 @@ impl AppState {
             focus.activate_previous();
         }
     }
+}
+
+/// Wall-clock milliseconds since the Unix epoch.
+///
+/// What a saved timeout's deadline is written in: an `Instant` is meaningless
+/// once the process it was taken in has gone.
+fn now_millis() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 fn current_time() -> String {
@@ -883,6 +1423,12 @@ fn main() -> Result<(), slint::PlatformError> {
     // limit lives in one place (net::MAX_MESSAGE_CHARS) rather than in both
     // the Rust check and the .slint file.
     ui.set_message_char_limit(net::MAX_MESSAGE_CHARS as i32);
+    // What puts the Admin panel in the chat's context menu. The root's own
+    // build always has it; anyone else has it while the root's certificate
+    // for them lasts (see AppState::refresh_admin_rights, which sets both
+    // of these properly once the config has been read).
+    ui.set_is_admin(admin::is_root());
+    ui.set_is_root(admin::is_root());
 
     let initial_profile = Profile {
         nickname: ui.get_nickname().to_string(),
@@ -927,6 +1473,10 @@ fn main() -> Result<(), slint::PlatformError> {
             WAKE_QUEUED.store(false, Ordering::SeqCst);
         }
     });
+
+    // Taken before the network task takes the key: a timeout restored from
+    // the config has to be recognisable as one on this client.
+    let own_id = net::public_id_hex(&secret_key);
 
     let (cmd_tx, evt_rx, net_done) =
         net::start_network(notify, secret_key, None, initial_profile);
@@ -1002,6 +1552,15 @@ fn main() -> Result<(), slint::PlatformError> {
         author_marks.push((key, mark & 0xFF_FFFF));
     }
 
+    // The timeouts that were still in force when the app was last closed.
+    // Kept as written; `AppState::restore_timeouts` is what drops the ones
+    // that have since run out and puts the rest back in force.
+    let admin_timeouts = cfg.admin_timeouts.clone();
+    // Decoded, not yet trusted: `AppState::restore_admin_state` is what
+    // checks the root's signature on it and drops it if it has run out.
+    let admin_cert = admin::decode_cert(&cfg.admin_cert);
+    let revoked_admins = cfg.revoked_admins.clone();
+
     let state = Rc::new(RefCell::new(AppState {
         ui: ui.clone_strong(),
         messages,
@@ -1020,6 +1579,13 @@ fn main() -> Result<(), slint::PlatformError> {
         last_identity_change: None,
         recent_sends: Vec::new(),
         timeout_until: None,
+        pending_admin: None,
+        admin_timeout: None,
+        admin_timeouts,
+        own_id,
+        admin_cert,
+        revoked_admins,
+        admin_expiry_timer: slint::Timer::default(),
         scroll_timer: slint::Timer::default(),
         binds,
         focus,
@@ -1027,10 +1593,22 @@ fn main() -> Result<(), slint::PlatformError> {
     APP.with(|cell| *cell.borrow_mut() = Some(state.clone()));
 
     state.borrow_mut().push_system("Starting Internet P2P (iroh + relay)...");
+    // Says which of the two builds this is, since the difference is
+    // otherwise invisible until a message is right-clicked.
+    if admin::is_root() {
+        state.borrow_mut().push_system(
+            "Root administrator build - right-click a message for the Admin panel.",
+        );
+    }
     // Said before anything else can scroll it away: it is the reason the
     // message box starts closed.
     state.borrow_mut().push_alert(NO_GROUP_NOTICE);
     state.borrow_mut().rebuild_groups_model();
+    // Before anything can be typed: a timeout that was still running when
+    // the app was last closed is still running now, and an appointment that
+    // was still in force still is.
+    state.borrow_mut().restore_timeouts();
+    state.borrow_mut().restore_admin_state();
     state.borrow_mut().apply_bind();
 
     // A bind that could not be registered is worth saying out loud: the
@@ -1128,6 +1706,114 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let state = state.clone();
         ui.on_unmark_author(move |author| state.borrow_mut().unmark_author(&author));
+    }
+    // --- Admin panel ---
+    //
+    // Two of these go out as they are clicked; the other three need a
+    // nickname or a reason typed first, and open the dialog instead.
+    {
+        let state = state.clone();
+        ui.on_admin_delete(move |mid| {
+            state
+                .borrow_mut()
+                .send_admin_order(AdminAction::DeleteMessage { mid: mid.to_string() });
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_admin_recolor(move |author_id, _author, c| {
+            state.borrow_mut().send_admin_order(AdminAction::SetNickColor {
+                target: author_id.to_string(),
+                color: color_to_u32(c),
+            });
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_admin_rename(move |author_id, author| {
+            state.borrow_mut().open_admin_dialog(
+                PendingAdmin::Rename { target: author_id.to_string() },
+                format!("Change {author}'s nickname"),
+                "The new nickname is applied on their own client and \
+                 announced to the group.",
+                "New nickname",
+                "Rename",
+            );
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_admin_timeout(move |author_id, author, seconds| {
+            let seconds = seconds.max(0) as u64;
+            let how_long = admin::duration_label(seconds);
+            state.borrow_mut().open_admin_dialog(
+                PendingAdmin::Timeout { target: author_id.to_string(), seconds },
+                format!("Time {author} out ({how_long})"),
+                "A reason is optional. It is shown to everyone in the group, \
+                 and to the person timed out.",
+                "Reason (optional)",
+                "Time out",
+            );
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_admin_untimeout(move |author_id, author| {
+            state.borrow_mut().open_admin_dialog(
+                PendingAdmin::Untimeout { target: author_id.to_string() },
+                format!("Remove {author}'s timeout"),
+                "A reason is optional, and is shown to everyone in the group.",
+                "Reason (optional)",
+                "Remove timeout",
+            );
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_admin_grant(move |author_id, author, seconds| {
+            let mut state = state.borrow_mut();
+            let seconds = seconds.max(0) as u64;
+            // Signed here and sent as the order's payload: the appointment
+            // *is* the certificate, so everyone hears the same piece of
+            // paper the new administrator will be carrying.
+            let Some(cert) = admin::issue_cert(
+                &author_id,
+                author.as_str(),
+                seconds,
+                now_millis() as u64,
+            ) else {
+                state.push_alert(
+                    "Only the root administrator can appoint administrators.",
+                );
+                return;
+            };
+            state.send_admin_order(AdminAction::GrantAdmin { cert });
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_admin_revoke(move |author_id, author| {
+            state.borrow_mut().open_admin_dialog(
+                PendingAdmin::Unadmin { target: author_id.to_string() },
+                format!("Remove {author} as administrator"),
+                "Their Admin panel closes at once. A reason is optional, and \
+                 is shown to everyone in the group.",
+                "Reason (optional)",
+                "Remove",
+            );
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_admin_dialog_confirmed(move |text| {
+            state.borrow_mut().confirm_admin_dialog(text.to_string());
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_admin_dialog_cancelled(move || {
+            state.borrow_mut().pending_admin = None;
+        });
     }
     {
         let state = state.clone();

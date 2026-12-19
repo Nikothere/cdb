@@ -1,49 +1,146 @@
-# CDB
+# CDB (admin build)
 
-# Editing this README
+A copy of CDB with administrator functions added.
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+Everything the ordinary client does, this does. On top of that, an
+administrator can right-click any message in the chat and reach an **Admin
+panel**:
 
-## Suggestions for a good README
+| Entry | What it does |
+| --- | --- |
+| Delete message | Takes that one line out of the chat for everybody in the group. |
+| Change nickname… | Renames the message's author. The new name is applied on their own client and announced from there, so everyone picks it up the ordinary way. |
+| Nickname colour | Re-colours that user's nickname, the same way. |
+| Timeout ▸ | 1 minute, 5 minutes, 30 minutes, 1 hour, 5 hours, 24 hours, or until lifted. Asks for a reason (optional) before it goes out. |
+| Remove timeout… | Lifts a timeout, also with an optional reason. |
+| **Make administrator ▸** | *Root only.* 1 day, 7 days, 30 days, or until revoked. |
+| **Remove administrator…** | *Root only.* Ends an appointment early, with an optional reason. |
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+A timeout stops the person from sending: their own client refuses and says
+why, **and** every other client in the group drops anything that arrives from
+them while it lasts. The second half is what still holds if someone patches
+the first half out of their own build. Timeouts are written to the config, so
+closing the app is not a way out of one.
 
-## Name
-Choose a self-explaining name for your project.
+## Who is an administrator
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+Two levels, and they are different in kind.
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+**The root — you.** One ed25519 key pair. Its public half is compiled into
+every build (`ROOT_PUBLIC_KEY_HEX` in `src/admin.rs`); its private half into
+one binary only, from `admin_key.hex` (see `build.rs`, and note the file is
+kept out of git). That binary signs orders directly and they are obeyed with
+no further question.
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+Root authority **never expires and cannot be revoked** — it is not a record
+anyone keeps, it is knowledge of a key, and an order claiming to remove it
+changes nothing about what the root can still sign. Keep this binary and
+`admin_key.hex` to yourself: anyone who gets either one becomes you.
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+**Appointed administrators.** Anyone else, appointed from the Admin panel.
+There is no key to generate or send: the certificate is made out to the
+person's existing Peer ID, so their own node key — the one already signing
+every message they write — is what signs their orders.
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+## Appointing and removing
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+Right-click one of their messages → **Admin panel → Make administrator** →
+pick how long. Their client receives the certificate, keeps it, and the panel
+appears for them immediately; everyone sees a line saying who was appointed
+and for how long. Nobody rebuilds or installs anything.
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+To end it: right-click → **Remove administrator…**. Their certificate is
+dropped and the panel closes; everyone else remembers the revocation and
+refuses that key's orders from then on. Letting the certificate simply lapse
+works too, and needs no action at all — which is why appointments default to
+days rather than forever.
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+Two honest limitations:
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+- A revocation is an ordinary message in the group, so a client that is
+  offline when it goes out will keep obeying the removed administrator until
+  it hears about it, or until the certificate expires. **The expiry date is
+  the real guarantee; the revocation only makes the usual case immediate.**
+  Short appointments are therefore safer than long ones.
+- An appointment is made out to a Peer ID. If that person re-seeds their
+  identity in Settings, the appointment lapses and has to be given again.
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+## How an order is checked
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+Every client, on every administrative message:
 
-## License
-For open source projects, say how it is licensed.
+```
+compiled-in root key --verifies--> certificate --names--> the key that signed the order
+```
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+With no certificate, the root signed the order itself. With one: the root
+signed the certificate, the certificate was in force at the moment the order
+declares, its key is not on the revocation list, and that key signed the
+order — which is additionally bound to the group and that moment, so a
+captured order cannot be replayed elsewhere or later. Anything that fails is
+dropped in silence, exactly like a forged chat message.
+
+An appointed administrator may not appoint or remove administrators; that is
+the root's alone, and it is enforced at verification, not only in the UI.
+
+## The two binaries in this directory
+
+| File | Built with the key? | For |
+| --- | --- | --- |
+| `cdb-admin` | yes | You. Root authority, permanent. Says so in the chat on startup. |
+| `cdb-client` | no | Everyone else. Can be appointed an administrator; cannot appoint. |
+
+Note that the Admin panel's code is in both — in `cdb-client` it stays shut
+until a certificate arrives. Someone could patch their own copy to draw the
+menu anyway, and it would do them no good: without a certificate the root
+signed, every order they gave would be ignored by everyone, themselves
+included.
+
+## Building
+
+The GUI needs the libraries in `shell.nix`:
+
+```sh
+nix-shell --run 'cargo build --release'
+```
+
+The binary lands in `target/release/p2p-chat`. The two copies here were made
+with:
+
+```sh
+nix-shell --run 'cargo build --release' && cp target/release/p2p-chat cdb-admin
+nix-shell --run 'CDB_ADMIN_SECRET_KEY= cargo build --release' && cp target/release/p2p-chat cdb-client
+```
+
+These binaries link against `/nix/store` paths, so they run on this machine
+and other NixOS machines with the same libraries — not on a plain
+Ubuntu/Fedora box, and not on Windows. For those, build on (or for) the
+target system; `shell.nix` already carries the mingw setup for
+`--target x86_64-pc-windows-gnu`.
+
+To build a root binary without the key touching the working tree:
+
+```sh
+CDB_ADMIN_SECRET_KEY=<64 hex chars> nix-shell --run 'cargo build --release'
+```
+
+## Rotating the root key
+
+Only needed if the root key leaks — appointing and removing administrators
+does not require it.
+
+1. Generate a new ed25519 key pair (32 random bytes as the secret; the public
+   key is the standard RFC 8032 derivation).
+2. Put the secret in `admin_key.hex` and the public key in
+   `ROOT_PUBLIC_KEY_HEX` in `src/admin.rs`.
+3. Rebuild and redistribute to everyone. Clients still on the old build will
+   not obey the new key, and will still obey the old one — the public key is
+   part of the binary, on purpose.
+
+## Wire compatibility
+
+The protocol version is 4 (`PROTOCOL_VERSION` in `src/net.rs`): v3 added the
+message id a deletion names and administrative orders, v4 added the
+certificate an order can carry. A client on an older version is told the peer
+is running a different build rather than quietly misreading it — so everyone
+in a group has to be on the same version.

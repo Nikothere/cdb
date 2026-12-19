@@ -25,6 +25,8 @@ use iroh_gossip::proto::{HyparviewConfig, PlumtreeConfig, TopicId};
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::admin::{self, AdminAction, AdminCert};
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -32,11 +34,15 @@ const TICKET_PREFIX: &str = "p2pchat:";
 
 /// Wire protocol version.
 ///
-/// Bumped from the unsigned v1 envelope: every message now carries an ed25519
-/// signature (see [`Envelope`]). A peer speaking another version is ignored
-/// rather than misread, and since v1 had no authentication at all there is
-/// deliberately no fallback to it.
-const PROTOCOL_VERSION: u8 = 2;
+/// v1 was unsigned; v2 added the ed25519 signature every message now carries
+/// (see [`Envelope`]). v3 added the message id a chat line is deleted by and
+/// the administrative orders of [`WireKind::Admin`]; v4 lets such an order
+/// carry the certificate that appointed whoever gave it, so administrators
+/// other than the root can be appointed and removed without anyone
+/// rebuilding anything (see [`admin`]). A peer speaking another version is
+/// ignored rather than misread, and there is deliberately no fallback to an
+/// older one.
+const PROTOCOL_VERSION: u8 = 4;
 
 /// Ceiling for a single gossip message, which must match across the network
 /// or large messages become undeliverable for whoever configured less.
@@ -256,6 +262,38 @@ pub enum NetCommand {
     SendMessage {
         profile: Profile,
         text: String,
+        /// The id this message will be known by, minted by the UI because it
+        /// shows the line to its own author before the network sees it (see
+        /// [`new_message_id`]).
+        mid: String,
+    },
+    /// Give an administrative order: sign it with the admin authority's key,
+    /// broadcast it to the group, and carry it out here too.
+    ///
+    /// Refused outright by a build that holds no key, which is every build
+    /// but the one described in [`admin`].
+    AdminOrder {
+        profile: Profile,
+        action: AdminAction,
+    },
+    /// Put back the timeouts that were still in force when the app was last
+    /// closed: hex node id, and how many seconds are left (`None` for one
+    /// that runs until an admin lifts it).
+    ///
+    /// Sent once at startup, from what the config remembers (see
+    /// `Config::admin_timeouts`), so that quitting and reopening the app is
+    /// not a way around a timeout - neither for the person under it nor for
+    /// the clients that enforce it on everyone else.
+    RestoreTimeouts { mutes: Vec<(String, Option<u64>)> },
+    /// Put back what the config remembers about administrators: this
+    /// client's own certificate, if it was appointed one, and the keys it
+    /// has heard revoked. Sent once at startup.
+    RestoreAdminState {
+        /// The certificate as the config holds it (see
+        /// `admin::encode_cert`), re-checked here before it counts for
+        /// anything.
+        cert: Option<String>,
+        revoked: Vec<String>,
     },
     Announce {
         profile: Profile,
@@ -285,6 +323,12 @@ pub enum NetEvent {
     },
     MessageReceived {
         author: String,
+        /// The author's node id, hex-encoded: who an admin order about this
+        /// line names, which the display label alone cannot say (two people
+        /// may share a nickname).
+        author_id: String,
+        /// The id this line is known by, for [`AdminAction::DeleteMessage`].
+        mid: String,
         text: String,
         visual: PeerVisual,
     },
@@ -296,6 +340,27 @@ pub enum NetEvent {
     /// room, can neither send nor receive, and says so (see the UI's
     /// "not in a group" notice).
     RoomLeft,
+    /// An administrative order checked against the admin authority's key and
+    /// already carried out as far as the network is concerned (a timed-out
+    /// peer is muted here, so a modified client cannot talk past it). What
+    /// is left is the UI's half: the row to drop, the nickname to take, the
+    /// line to write in the chat.
+    /// This client's own administrative rights have changed: it was
+    /// appointed, its appointment was taken away, or its certificate ran
+    /// out. The root's own rights never change and never produce this.
+    AdminRightsChanged {
+        is_admin: bool,
+        /// The certificate now in force, for the config to keep.
+        cert: Option<AdminCert>,
+    },
+    AdminApplied {
+        action: AdminAction,
+        /// Whether the order names this client.
+        targets_me: bool,
+        /// How the target reads in the chat, e.g. "Niko (abcd...wxyz)".
+        /// Empty when the order is about a message rather than a person.
+        target_label: String,
+    },
     SystemMessage(String),
 }
 
@@ -323,6 +388,12 @@ fn kdf(domain: &str, input: &[u8]) -> [u8; 32] {
 /// thread id, which is both guessable and different on every launch.
 pub fn random_secret_key() -> SecretKey {
     SecretKey::generate(rand::rngs::OsRng)
+}
+
+/// This node's public id, hex-encoded: the same string a peer sees as the
+/// author of our messages, worked out before the network task takes the key.
+pub fn public_id_hex(key: &SecretKey) -> String {
+    key.public().to_string()
 }
 
 pub fn secret_key_to_hex(key: &SecretKey) -> String {
@@ -502,7 +573,16 @@ enum WireKind {
     /// comes round, which in a thirty-person room meant the participant list
     /// took minutes to fill in.
     Hello,
-    Chat(String),
+    /// Something somebody said, and the id it is known by.
+    ///
+    /// The id is what an admin's "Delete message" names (see
+    /// [`AdminAction::DeleteMessage`]): the author mints it, it is covered by
+    /// their signature, and it travels with the line so that every client -
+    /// including the ones that only ever received it - can find that one row
+    /// again. (Author, session, seq) would have identified a message too, but
+    /// only while its author's session lasts, and a deletion has to outlive a
+    /// reconnect.
+    Chat { text: String, mid: String },
     /// "I missed one of your messages, please send it again."
     ///
     /// gossip is best-effort: plumtree pushes eagerly along a spanning tree
@@ -524,6 +604,24 @@ enum WireKind {
     /// Sent on a clean exit so everyone can drop the peer immediately rather
     /// than waiting out [`PEER_TIMEOUT`].
     Leave,
+    /// An administrative order, carried by an ordinary participant.
+    ///
+    /// The signatures here answer a different question from the envelope's.
+    /// The envelope says who put this message on the wire; `sig` - and,
+    /// where there is one, `cert` - say who stands behind the order inside
+    /// it (see [`admin::verify_order`]). Only the latter decides whether the
+    /// order is obeyed, so it does not matter who forwards it.
+    Admin {
+        action: AdminAction,
+        /// The certificate appointing whoever signed the order, or `None`
+        /// when the root signed it itself. The root's authority is the one
+        /// thing in this protocol with no expiry date.
+        #[serde(default)]
+        cert: Option<AdminCert>,
+        /// Base32 ed25519 signature over the order, by the root key or by
+        /// the node key `cert` names.
+        sig: String,
+    },
 }
 
 /// A signed gossip payload.
@@ -589,7 +687,7 @@ struct Signed<'a> {
 /// so a message captured in one room cannot be replayed into another.
 fn signing_input(m: &Signed<'_>) -> Vec<u8> {
     let mut out = Vec::with_capacity(160);
-    out.extend_from_slice(b"p2p-chat/msg/v2");
+    out.extend_from_slice(b"p2p-chat/msg/v3");
     push_field(&mut out, m.topic.as_bytes());
     out.push(m.v);
     push_field(&mut out, m.from.as_bytes());
@@ -600,9 +698,10 @@ fn signing_input(m: &Signed<'_>) -> Vec<u8> {
     out.extend_from_slice(&m.nick_color.to_le_bytes());
     match m.kind {
         WireKind::Announce => out.push(0),
-        WireKind::Chat(text) => {
+        WireKind::Chat { text, mid } => {
             out.push(1);
             push_field(&mut out, text.as_bytes());
+            push_field(&mut out, mid.as_bytes());
         }
         WireKind::Leave => out.push(2),
         WireKind::Hello => out.push(3),
@@ -615,6 +714,24 @@ fn signing_input(m: &Signed<'_>) -> Vec<u8> {
             push_field(&mut out, author.as_bytes());
             out.extend_from_slice(&session.to_le_bytes());
             out.extend_from_slice(&seq.to_le_bytes());
+        }
+        WireKind::Admin { action, cert, sig } => {
+            out.push(5);
+            push_field(&mut out, &admin::action_bytes(action));
+            // The certificate is covered too, so a carrier cannot swap in a
+            // different one on the way past.
+            match cert {
+                None => out.push(0),
+                Some(cert) => {
+                    out.push(1);
+                    push_field(&mut out, cert.key.as_bytes());
+                    push_field(&mut out, cert.name.as_bytes());
+                    out.extend_from_slice(&cert.issued.to_le_bytes());
+                    out.extend_from_slice(&cert.expires.to_le_bytes());
+                    push_field(&mut out, cert.sig.as_bytes());
+                }
+            }
+            push_field(&mut out, sig.as_bytes());
         }
     }
     out
@@ -652,6 +769,16 @@ pub fn sanitize_line(text: &str, max_chars: usize) -> String {
     cleaned.trim().to_string()
 }
 
+/// A fresh id for one chat message: 8 bytes of OS entropy, hex-encoded.
+///
+/// Random rather than counted, because the id has to be unique across every
+/// client in the room without anyone coordinating, and it has to stay valid
+/// after its author reconnects under a new session (see [`WireKind::Chat`]).
+/// 64 bits is far more than a room's worth of messages needs.
+pub fn new_message_id() -> String {
+    HEXLOWER.encode(&rand::random::<[u8; 8]>())
+}
+
 fn encode_message(
     topic: &TopicId,
     secret_key: &SecretKey,
@@ -660,8 +787,25 @@ fn encode_message(
     seq: u64,
     kind: WireKind,
 ) -> Result<Vec<u8>> {
+    encode_message_at(topic, secret_key, profile, session, seq, kind, now_millis())
+}
+
+/// [`encode_message`] with the timestamp given rather than taken.
+///
+/// An administrative order needs this: its own signature covers the moment it
+/// was given, and that has to be the very moment the envelope declares, or
+/// the two disagree and every receiver throws the order away (see
+/// [`admin::verify_order`]).
+fn encode_message_at(
+    topic: &TopicId,
+    secret_key: &SecretKey,
+    profile: &Profile,
+    session: u64,
+    seq: u64,
+    kind: WireKind,
+    ts: u64,
+) -> Result<Vec<u8>> {
     let from = secret_key.public().to_string();
-    let ts = now_millis();
     let nickname = sanitize_line(&profile.nickname, MAX_NICKNAME_CHARS);
     let sig = secret_key.sign(&signing_input(&Signed {
         topic,
@@ -745,11 +889,19 @@ fn verify_message(topic: &TopicId, raw: &[u8]) -> Result<Verified, Reject> {
         return Err(Reject::Invalid);
     }
     match &envelope.kind {
-        WireKind::Chat(text) if text.chars().count() > MAX_TEXT_CHARS => {
-            return Err(Reject::Invalid)
+        WireKind::Chat { text, mid } => {
+            if text.chars().count() > MAX_TEXT_CHARS || mid.len() > admin::MAX_MESSAGE_ID_CHARS {
+                return Err(Reject::Invalid);
+            }
         }
         // A hex node id, nothing longer.
         WireKind::Resend { author, .. } if author.len() != 64 => return Err(Reject::Invalid),
+        WireKind::Admin { action, cert, .. }
+            if !admin_action_is_sane(action)
+                || cert.as_ref().is_some_and(|cert| !cert.is_sane()) =>
+        {
+            return Err(Reject::Invalid)
+        }
         _ => {}
     }
 
@@ -784,8 +936,26 @@ fn verify_message(topic: &TopicId, raw: &[u8]) -> Result<Verified, Reject> {
         return Err(Reject::Skew(skew));
     }
 
+    // Only now, on a message that is signed by its sender and inside the
+    // replay window, is the order inside it worth any crypto of its own. The
+    // envelope's timestamp is what the admin signature covers, which is what
+    // ties an order to one moment and one group.
+    if let WireKind::Admin { action, cert, sig } = &envelope.kind {
+        if !admin::verify_order(topic, envelope.ts, action, cert.as_ref(), sig) {
+            return Err(Reject::Invalid);
+        }
+    }
+
     let kind = match envelope.kind {
-        WireKind::Chat(text) => WireKind::Chat(sanitize_line(&text, MAX_TEXT_CHARS)),
+        WireKind::Chat { text, mid } => WireKind::Chat {
+            text: sanitize_line(&text, MAX_TEXT_CHARS),
+            mid,
+        },
+        WireKind::Admin { action, cert, sig } => WireKind::Admin {
+            action: sanitize_admin_action(action),
+            cert,
+            sig,
+        },
         other => other,
     };
     Ok(Verified {
@@ -801,6 +971,67 @@ fn verify_message(topic: &TopicId, raw: &[u8]) -> Result<Verified, Reject> {
 // ---------------------------------------------------------------------------
 // Abuse limits
 // ---------------------------------------------------------------------------
+
+/// Whether an order is within every length this protocol allows, checked
+/// before any signature work so a stranger cannot make us hash a megabyte.
+///
+/// A target is a hex node id and nothing else; the rest are the same limits
+/// the chat itself is held to.
+fn admin_action_is_sane(action: &AdminAction) -> bool {
+    if let Some(target) = action.target() {
+        if target.len() != 64 || PublicKey::from_str(target).is_err() {
+            return false;
+        }
+    }
+    match action {
+        AdminAction::DeleteMessage { mid } => mid.len() <= admin::MAX_MESSAGE_ID_CHARS,
+        AdminAction::SetNickname { nickname, .. } => {
+            nickname.chars().count() <= MAX_NICKNAME_CHARS
+        }
+        AdminAction::SetNickColor { .. } => true,
+        AdminAction::Timeout { reason, .. }
+        | AdminAction::ClearTimeout { reason, .. }
+        | AdminAction::RevokeAdmin { reason, .. } => {
+            reason.chars().count() <= admin::MAX_REASON_CHARS
+        }
+        AdminAction::GrantAdmin { cert } => cert.is_sane(),
+    }
+}
+
+/// Puts an order's free text through the same cleanup as everything else
+/// that reaches the UI. The signature covers the text as written, so this
+/// runs after it is checked - it changes what is shown, never what was
+/// agreed to.
+fn sanitize_admin_action(action: AdminAction) -> AdminAction {
+    match action {
+        AdminAction::SetNickname { target, nickname } => AdminAction::SetNickname {
+            target,
+            nickname: sanitize_line(&nickname, MAX_NICKNAME_CHARS),
+        },
+        AdminAction::Timeout {
+            target,
+            seconds,
+            reason,
+        } => AdminAction::Timeout {
+            target,
+            seconds,
+            reason: sanitize_line(&reason, admin::MAX_REASON_CHARS),
+        },
+        AdminAction::ClearTimeout { target, reason } => AdminAction::ClearTimeout {
+            target,
+            reason: sanitize_line(&reason, admin::MAX_REASON_CHARS),
+        },
+        AdminAction::RevokeAdmin { target, reason } => AdminAction::RevokeAdmin {
+            target,
+            reason: sanitize_line(&reason, admin::MAX_REASON_CHARS),
+        },
+        // A certificate's name is not sanitized here: the root's signature
+        // covers it as written, so changing it would only break the
+        // certificate. It is held to a length when issued, and drawn as
+        // plain text.
+        other => other,
+    }
+}
 
 /// Remembers recent message digests so a peer cannot re-broadcast a message
 /// it captured (gossip's own de-duplication only spans its message cache).
@@ -1771,9 +2002,43 @@ struct Session {
     /// [`report_rejection`]).
     last_version_notice: Option<Instant>,
     last_skew_notice: Option<Instant>,
+    /// Who is under a timeout, and until when (`None` meaning "until an
+    /// admin lifts it").
+    ///
+    /// Enforced on both sides on purpose. The timed-out client stops itself,
+    /// which is what the user sees; everyone else drops what it says anyway,
+    /// which is what a client with that check patched out runs into. Kept
+    /// across a room change, because the sanction is on the person, not on
+    /// the room they are standing in.
+    mutes: HashMap<PublicKey, Option<Instant>>,
+    /// The certificate appointing this client an administrator, if it has
+    /// one. Re-checked against the root key whenever it is set, so what is
+    /// held here is always one the root really signed.
+    admin_cert: Option<AdminCert>,
+    /// Administrators whose certificates have been revoked before they ran
+    /// out. Orders signed by these keys are refused even though their
+    /// certificates still check out.
+    revoked: HashSet<PublicKey>,
 }
 
 impl Session {
+    /// Whether `peer` is under a timeout right now. Lapsed ones are forgotten
+    /// as they are noticed, so the map holds what is still in force.
+    fn is_muted(&mut self, peer: &PublicKey) -> bool {
+        match self.mutes.get(peer) {
+            None => false,
+            Some(None) => true,
+            Some(Some(until)) => {
+                if Instant::now() < *until {
+                    true
+                } else {
+                    self.mutes.remove(peer);
+                    false
+                }
+            }
+        }
+    }
+
     fn reset_room_state(&mut self) {
         self.peers.clear();
         self.seen.clear();
@@ -1873,6 +2138,9 @@ async fn network_loop(
         isolated_since: Some(Instant::now()),
         last_version_notice: None,
         last_skew_notice: None,
+        mutes: HashMap::new(),
+        admin_cert: None,
+        revoked: HashSet::new(),
     };
 
     publish_status(&evt_tx, &notify, &mut session, false, "CONNECTING...");
@@ -2426,6 +2694,33 @@ async fn handle_command(
             announce(session, secret_key, Reach::Leaving).await;
             shutdown_session(session).await;
             *secret_key = key.clone();
+            // An appointment is made out to a node id, so changing the node
+            // id gives it up: carrying on with it would only produce orders
+            // everybody refuses. Being appointed again under the new Peer ID
+            // is the way back.
+            if session
+                .admin_cert
+                .as_ref()
+                .is_some_and(|cert| cert.key != key.public().to_string())
+            {
+                session.admin_cert = None;
+                emit(
+                    evt_tx,
+                    notify,
+                    NetEvent::AdminRightsChanged {
+                        is_admin: admin::is_root(),
+                        cert: None,
+                    },
+                );
+                emit(
+                    evt_tx,
+                    notify,
+                    NetEvent::SystemMessage(
+                        "Your administrator appointment was made out to your previous                          Peer ID, so it no longer applies."
+                            .into(),
+                    ),
+                );
+            }
             // The identity changes, the room does not - including when that
             // room is no room at all.
             let room = room_or_none(Some(&room));
@@ -2461,10 +2756,24 @@ async fn handle_command(
             session.profile = profile;
             handle_connect_target(evt_tx, notify, session, secret_key, &target).await;
         }
-        NetCommand::SendMessage { profile, text } => {
+        NetCommand::SendMessage { profile, text, mid } => {
             session.profile = profile;
             let text = sanitize_line(&text, MAX_TEXT_CHARS);
             if text.is_empty() {
+                return;
+            }
+            // The UI refuses a message while the user is timed out and says
+            // so properly; this is the backstop, and the only one that still
+            // applies if that check is gone.
+            let own = secret_key.public();
+            if session.is_muted(&own) {
+                emit(
+                    evt_tx,
+                    notify,
+                    NetEvent::SystemMessage(
+                        "You are timed out - the message was not sent.".into(),
+                    ),
+                );
                 return;
             }
             let Some((_, sender, topic_id, _)) = session.handles() else {
@@ -2485,7 +2794,7 @@ async fn handle_command(
                 &session.profile,
                 session.send_session,
                 seq,
-                WireKind::Chat(text),
+                WireKind::Chat { text, mid },
             ) {
                 Ok(bytes) => {
                     // Kept verbatim: a repair must replay these exact bytes,
@@ -2507,6 +2816,43 @@ async fn handle_command(
                 ),
             }
         }
+        NetCommand::RestoreTimeouts { mutes } => {
+            let now = Instant::now();
+            for (id, left) in mutes {
+                let Ok(peer) = PublicKey::from_str(&id) else { continue };
+                let until = left.map(|secs| now + Duration::from_secs(secs).min(MAX_TIMEOUT));
+                session.mutes.insert(peer, until);
+            }
+        }
+        NetCommand::RestoreAdminState { cert, revoked } => {
+            session.admin_cert = cert
+                .as_deref()
+                .and_then(admin::decode_cert)
+                // Hand-editing the config is not a way to appoint yourself:
+                // the root's signature over it is checked here exactly as it
+                // is checked on the wire.
+                .filter(|cert| {
+                    admin::verify_cert(cert, now_millis())
+                        && cert.key == secret_key.public().to_string()
+                });
+            for id in revoked {
+                if let Ok(key) = PublicKey::from_str(&id) {
+                    session.revoked.insert(key);
+                }
+            }
+            emit(
+                evt_tx,
+                notify,
+                NetEvent::AdminRightsChanged {
+                    is_admin: admin::is_root() || session.admin_cert.is_some(),
+                    cert: session.admin_cert.clone(),
+                },
+            );
+        }
+        NetCommand::AdminOrder { profile, action } => {
+            session.profile = profile;
+            send_admin_order(evt_tx, notify, session, secret_key, action).await;
+        }
         NetCommand::Announce { profile } => {
             session.profile = profile;
             // A profile edit should reach everyone promptly, so skip the
@@ -2515,6 +2861,202 @@ async fn handle_command(
             announce(session, secret_key, Reach::Everyone).await;
         }
     }
+}
+
+/// Longest timeout honoured, so a number typed (or forged) out of all
+/// proportion cannot overflow the deadline it is turned into. Anything this
+/// long is "until it is lifted" in every practical sense.
+const MAX_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+/// Signs an administrative order, sends it to the group, and carries it out
+/// here as well.
+///
+/// The local half is not an optimisation: a client ignores messages from
+/// itself (they come back round the gossip overlay), so an admin would
+/// otherwise be the one person in the room who does not see their own order
+/// take effect.
+async fn send_admin_order(
+    evt_tx: &mpsc::Sender<NetEvent>,
+    notify: &Notify,
+    session: &mut Session,
+    secret_key: &SecretKey,
+    action: AdminAction,
+) {
+    let Some((_, sender, topic_id, _)) = session.handles() else {
+        emit(
+            evt_tx,
+            notify,
+            NetEvent::SystemMessage("You are not in a group - the order was not given.".into()),
+        );
+        return;
+    };
+    // The order's own signature covers the moment it was given, so the
+    // envelope has to declare that same moment (see `encode_message_at`).
+    let ts = now_millis();
+
+    // The root signs for itself; anyone else signs with the node key their
+    // certificate names, and sends the certificate along so the chain can be
+    // walked at the other end.
+    let (cert, sig) = match admin::sign_as_root(&topic_id, ts, &action) {
+        Some(sig) => (None, sig),
+        None => {
+            // A certificate that has run out since it was stored is no
+            // authority, and the panel it still shows is stale - so say so
+            // and put the client back where it belongs.
+            let valid = session
+                .admin_cert
+                .as_ref()
+                .is_some_and(|cert| admin::verify_cert(cert, ts));
+            if !valid {
+                if session.admin_cert.take().is_some() {
+                    emit(
+                        evt_tx,
+                        notify,
+                        NetEvent::AdminRightsChanged { is_admin: false, cert: None },
+                    );
+                }
+                emit(
+                    evt_tx,
+                    notify,
+                    NetEvent::SystemMessage(
+                        "You are not an administrator - the order was not given.".into(),
+                    ),
+                );
+                return;
+            }
+            if action.requires_root() {
+                emit(
+                    evt_tx,
+                    notify,
+                    NetEvent::SystemMessage(
+                        "Only the root administrator can appoint or remove administrators."
+                            .into(),
+                    ),
+                );
+                return;
+            }
+            let cert = session.admin_cert.clone();
+            let sig = admin::sign_as_delegate(secret_key, &topic_id, ts, &action);
+            (cert, sig)
+        }
+    };
+    match encode_message_at(
+        &topic_id,
+        secret_key,
+        &session.profile,
+        session.send_session,
+        // An order is not part of the chat stream, so it carries the
+        // high-water mark the way presence does rather than a number of its
+        // own: nobody must come looking for a "missing" message because of it.
+        session.send_seq,
+        WireKind::Admin {
+            action: action.clone(),
+            cert,
+            sig,
+        },
+        ts,
+    ) {
+        Ok(bytes) => {
+            if let Err(err) = sender.broadcast(bytes.into()).await {
+                emit(
+                    evt_tx,
+                    notify,
+                    NetEvent::SystemMessage(format!("The order was not sent: {err}")),
+                );
+                return;
+            }
+        }
+        Err(err) => {
+            emit(
+                evt_tx,
+                notify,
+                NetEvent::SystemMessage(format!("The order was not sent: {err}")),
+            );
+            return;
+        }
+    }
+    apply_admin_order(evt_tx, notify, session, secret_key.public(), &action);
+}
+
+/// Carries out an order whose admin signature has already been checked:
+/// records a timeout or lifts one, and hands the rest to the UI.
+fn apply_admin_order(
+    evt_tx: &mpsc::Sender<NetEvent>,
+    notify: &Notify,
+    session: &mut Session,
+    own: PublicKey,
+    action: &AdminAction,
+) {
+    let mut targets_me = false;
+    let mut target_label = String::new();
+
+    if let Some(target) = action.target() {
+        // Already known to parse - `admin_action_is_sane` would have thrown
+        // the message away otherwise - but this runs on orders we gave
+        // ourselves too, so it is checked rather than unwrapped.
+        let Ok(target) = PublicKey::from_str(target) else { return };
+        targets_me = target == own;
+        target_label = session.peers.label(&target);
+        match action {
+            AdminAction::Timeout { seconds, .. } => {
+                let until = (*seconds != admin::TIMEOUT_UNTIL_LIFTED).then(|| {
+                    Instant::now() + Duration::from_secs(*seconds).min(MAX_TIMEOUT)
+                });
+                session.mutes.insert(target, until);
+            }
+            AdminAction::ClearTimeout { .. } => {
+                session.mutes.remove(&target);
+            }
+            AdminAction::GrantAdmin { cert } => {
+                // An appointment undoes an earlier revocation of the same
+                // key: being appointed again is the way back.
+                session.revoked.remove(&target);
+                if targets_me {
+                    session.admin_cert = Some(cert.clone());
+                    emit(
+                        evt_tx,
+                        notify,
+                        NetEvent::AdminRightsChanged {
+                            is_admin: true,
+                            cert: Some(cert.clone()),
+                        },
+                    );
+                }
+            }
+            AdminAction::RevokeAdmin { .. } => {
+                // Remembered even for a key this client has never heard an
+                // order from: the revocation has to outlive the certificate
+                // it cancels, and arrives while the holder may be silent.
+                session.revoked.insert(target);
+                if targets_me {
+                    session.admin_cert = None;
+                    emit(
+                        evt_tx,
+                        notify,
+                        NetEvent::AdminRightsChanged {
+                            // The root cannot be revoked: its authority is
+                            // the key in the binary, not a record anyone
+                            // keeps. An order saying otherwise changes
+                            // nothing about what it can still sign.
+                            is_admin: admin::is_root(),
+                            cert: None,
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    emit(
+        evt_tx,
+        notify,
+        NetEvent::AdminApplied {
+            action: action.clone(),
+            targets_me,
+            target_label,
+        },
+    );
 }
 
 /// Leaves the current room without joining another one.
@@ -2774,11 +3316,18 @@ async fn handle_gossip(
                         );
                     }
                 }
-                WireKind::Chat(text) => {
+                WireKind::Chat { text, mid } => {
                     if text.is_empty() {
                         return;
                     }
                     session.peers.seen(verified.author, nickname, now);
+                    // Under a timeout, and still talking: a client that had
+                    // the check taken out of it. Its presence is still
+                    // honoured above - it is in the room - but nothing it
+                    // says is shown.
+                    if session.is_muted(&verified.author) {
+                        return;
+                    }
                     // Exact de-duplication, and the point at which a gap in
                     // this author's stream gets noticed.
                     if session.delivery.accept(
@@ -2796,6 +3345,8 @@ async fn handle_gossip(
                         notify,
                         NetEvent::MessageReceived {
                             author,
+                            author_id: verified.author.to_string(),
+                            mid,
                             text,
                             visual: PeerVisual { nick_color: verified.nick_color },
                         },
@@ -2818,6 +3369,23 @@ async fn handle_gossip(
                         trace(|| format!("re-sending message {seq} on request"));
                         let _ = sender.broadcast(bytes.into()).await;
                     }
+                }
+                WireKind::Admin { action, cert, .. } => {
+                    // The chain was checked in `verify_message`: the root
+                    // signed this, or signed a certificate that was in force
+                    // and whose key signed it. What is left is the one thing
+                    // a certificate cannot carry - whether it has since been
+                    // taken back.
+                    session.peers.seen(verified.author, nickname, now);
+                    if let Some(cert) = &cert {
+                        if cert
+                            .public_key()
+                            .is_some_and(|key| session.revoked.contains(&key))
+                        {
+                            return;
+                        }
+                    }
+                    apply_admin_order(evt_tx, notify, session, own, &action);
                 }
             }
         }

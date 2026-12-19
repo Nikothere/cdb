@@ -44,6 +44,29 @@ pub struct Config {
     /// string, and a nickname is user-typed text that may hold anything
     /// (dots above all, which TOML reads as nesting).
     pub author_marks: Vec<(String, u32)>,
+    /// Timeouts an administrator has put on people, as last heard: the
+    /// node id, when it runs out (Unix milliseconds, `0` meaning "until an
+    /// admin lifts it"), and the reason given.
+    ///
+    /// Written down so that closing the app is not a way out of one, for the
+    /// person under it or for the clients enforcing it on everyone else.
+    /// A deadline in the past is dropped on the way in.
+    ///
+    /// A list of triples rather than a map for the same reason
+    /// [`Config::author_marks`] is a list of pairs.
+    pub admin_timeouts: Vec<(String, i64, String)>,
+    /// The certificate appointing this client an administrator, as issued
+    /// by the root (see `admin::encode_cert`). Empty for the overwhelming
+    /// majority of clients, which are not administrators.
+    ///
+    /// Opaque, and worth nothing on its own: it is re-checked against the
+    /// root's public key every time it is read, so writing one in by hand
+    /// appoints nobody.
+    pub admin_cert: String,
+    /// Administrators heard to have been removed, by hex node id. Kept so a
+    /// revocation outlives the restart of the client enforcing it, and
+    /// still applies while the revoked certificate would otherwise be valid.
+    pub revoked_admins: Vec<String>,
     /// Whether this file has been through the removal of the old built-in
     /// "Global" room.
     ///
@@ -72,6 +95,9 @@ impl Default for Config {
             groups: Vec::new(),
             bookmarks: Vec::new(),
             author_marks: Vec::new(),
+            admin_timeouts: Vec::new(),
+            admin_cert: String::new(),
+            revoked_admins: Vec::new(),
             // False, not true: a file written before this field existed has
             // to be read as "not migrated yet", and that is exactly the file
             // the cleanup is for. A fresh config has no groups, so running

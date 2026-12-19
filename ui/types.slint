@@ -17,6 +17,13 @@ export struct MessageRow {
     // to this row quotes.
     text: string,
     author: string,
+    // The author's node id, hex-encoded, and the id of this message: what an
+    // admin order has to name, since a nickname identifies nobody (two
+    // people may type the same one) and a row has no other handle on the
+    // line it is showing. Both empty on a line the app wrote itself, which
+    // is what closes the Admin panel on it.
+    author-id: string,
+    mid: string,
     // "Nickname: snippet" of the message this one replies to, drawn above the
     // body as a quote. Empty when the message is not a reply.
     quote: string,
@@ -47,4 +54,20 @@ export struct GroupRow {
 export struct MarkColor {
     name: string,
     value: color,
+}
+
+// One entry in the Admin panel's "Timeout" sub-menu: how it reads, and how
+// long it lasts in seconds (0 meaning "until an admin lifts it", see
+// admin::TIMEOUT_UNTIL_LIFTED in Rust).
+export struct TimeoutChoice {
+    name: string,
+    seconds: int,
+}
+
+// One entry in the Admin panel's "Make administrator" sub-menu: how it
+// reads, and how long the appointment lasts in seconds (0 meaning "until it
+// is revoked", see admin::CERT_UNTIL_REVOKED in Rust).
+export struct GrantChoice {
+    name: string,
+    seconds: int,
 }

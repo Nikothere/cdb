@@ -1,4 +1,4 @@
-import { Palette, ScrollView } from "std-widgets.slint";
+import { Palette, ScrollView, LineEdit, Button } from "std-widgets.slint";
 import { Metrics, M3IconButton, M3SegmentedItem, AppPalette } from "theme.slint";
 import { MessageRow, PeerRow, GroupRow } from "types.slint";
 import { ChatTab } from "chat_tab.slint";
@@ -60,6 +60,23 @@ export component AppWindow inherits Window {
     in-out property <string> peer-id: "initializing...";
     in-out property <string> peer-seed;
 
+    // Whether this binary holds the admin key (see src/admin.rs). Set once
+    // at startup from Rust; nothing in the UI can turn it on.
+    in-out property <bool> is-admin: false;
+    // Whether it holds the root key, which is what may appoint and remove
+    // administrators. Always false in an appointed administrator's client.
+    in-out property <bool> is-root: false;
+    // The Admin panel's one dialog, for the orders that need something typed
+    // first: a new nickname, or the reason a timeout is given or lifted.
+    // Rust holds the order it belongs to and fills these in (see
+    // AppState::open_admin_dialog).
+    in-out property <bool> admin-dialog-open: false;
+    in-out property <string> admin-dialog-title;
+    in-out property <string> admin-dialog-hint;
+    in-out property <string> admin-dialog-placeholder;
+    in-out property <string> admin-dialog-confirm-text: "Apply";
+    in-out property <string> admin-dialog-input;
+
     in-out property <string> hotkey-bind: "Alt+C";
     in-out property <string> hotkey-status;
 
@@ -106,6 +123,15 @@ export component AppWindow inherits Window {
     callback input-edited(text: string);
     callback mention-picked(index: int);
     callback mention-cancelled();
+    callback admin-delete(mid: string);
+    callback admin-rename(author-id: string, author: string);
+    callback admin-recolor(author-id: string, author: string, c: color);
+    callback admin-timeout(author-id: string, author: string, seconds: int);
+    callback admin-untimeout(author-id: string, author: string);
+    callback admin-grant(author-id: string, author: string, seconds: int);
+    callback admin-revoke(author-id: string, author: string);
+    callback admin-dialog-confirmed(text: string);
+    callback admin-dialog-cancelled();
     callback copy-peer-id();
     callback apply-seed();
     callback random-seed();
@@ -160,6 +186,12 @@ export component AppWindow inherits Window {
     // after a message is sent.
     public function release-chat-input() {
         chat-tab.release-input();
+    }
+
+    function close-admin-dialog() {
+        root.admin-dialog-open = false;
+        root.admin-dialog-input = "";
+        root.admin-dialog-cancelled();
     }
 
     // Single root stack: plain Rectangles don't auto-layout their children,
@@ -312,6 +344,15 @@ export component AppWindow inherits Window {
                 copy-message(t) => { root.copy-message(t); }
                 mark-author(a, c) => { root.mark-author(a, c); }
                 unmark-author(a) => { root.unmark-author(a); }
+                is-admin: root.is-admin;
+                admin-delete(mid) => { root.admin-delete(mid); }
+                admin-rename(id, a) => { root.admin-rename(id, a); }
+                admin-recolor(id, a, c) => { root.admin-recolor(id, a, c); }
+                admin-timeout(id, a, s) => { root.admin-timeout(id, a, s); }
+                admin-untimeout(id, a) => { root.admin-untimeout(id, a); }
+                is-root: root.is-root;
+                admin-grant(id, a, s) => { root.admin-grant(id, a, s); }
+                admin-revoke(id, a) => { root.admin-revoke(id, a); }
                 input-edited(t) => { root.input-edited(t); }
                 mention-picked(i) => { root.mention-picked(i); }
                 mention-cancelled => { root.mention-cancelled(); }
@@ -371,6 +412,87 @@ export component AppWindow inherits Window {
             }
         }
     }
+    }
+
+    // --- Admin panel dialog ---
+    //
+    // Over the whole window rather than inside the chat: it is asking a
+    // question that has to be answered before the order goes out, and the
+    // scrim is what says so. Only ever opened from Rust, which holds the
+    // order it belongs to.
+    if root.admin-dialog-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000.with-alpha(0.45);
+
+        // Swallows clicks on the scrim, so they cannot reach the chat
+        // underneath while the dialog is up.
+        TouchArea { }
+
+        Rectangle {
+            width: min(parent.width - 2 * Metrics.gap-lg, 340px);
+            height: card.preferred-height;
+            background: Palette.alternate-background;
+            border-radius: Metrics.radius-md;
+            border-width: 1px;
+            border-color: Palette.border.with-alpha(0.5);
+
+            card := VerticalLayout {
+                padding: Metrics.gap-md;
+                spacing: Metrics.gap-sm;
+
+                Text {
+                    text: root.admin-dialog-title;
+                    color: Palette.foreground;
+                    font-size: 13px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: root.admin-dialog-hint;
+                    color: Palette.foreground.with-alpha(0.65);
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+
+                admin-input := LineEdit {
+                    placeholder-text: root.admin-dialog-placeholder;
+                    text <=> root.admin-dialog-input;
+                    // The dialog is only ever put up because something has
+                    // to be typed into it, so it takes the keyboard as it
+                    // appears. Done here rather than from Rust: this element
+                    // only exists while the dialog is up, and nothing
+                    // outside the condition can reach it.
+                    init => { self.focus(); }
+                    accepted => {
+                        root.admin-dialog-open = false;
+                        root.admin-dialog-confirmed(root.admin-dialog-input);
+                        root.admin-dialog-input = "";
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Metrics.gap-sm;
+                    alignment: end;
+
+                    Button {
+                        text: "Cancel";
+                        clicked => { root.close-admin-dialog(); }
+                    }
+
+                    Button {
+                        text: root.admin-dialog-confirm-text;
+                        primary: true;
+                        clicked => {
+                            root.admin-dialog-open = false;
+                            root.admin-dialog-confirmed(root.admin-dialog-input);
+                            root.admin-dialog-input = "";
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // --- best-effort manual resize grip (no OS decorations to drag) ---

@@ -1,5 +1,5 @@
 import { Palette, LineEdit, Button, ScrollView } from "std-widgets.slint";
-import { Metrics, M3IconButton, AppPalette, AuthorMarks } from "theme.slint";
+import { Metrics, M3IconButton, AppPalette, AuthorMarks, Timeouts, Grants } from "theme.slint";
 import { MessageRow } from "types.slint";
 
 // One chat line. Laid out by hand (instead of with a HorizontalLayout) so the
@@ -17,6 +17,22 @@ component ChatRow inherits Rectangle {
     // that takes the mark off again. Both act on the author of this row.
     callback mark-author(c: color);
     callback clear-mark();
+    // Admin panel. Only ever reachable in the build that holds the admin key
+    // (see src/admin.rs): `is-admin` comes from Rust, and a client that sets
+    // it for itself still has nothing it can sign an order with.
+    in property <bool> is-admin;
+    // Whether this build holds the root key. Appointing and removing
+    // administrators is the root's alone - an administrator who could
+    // appoint one would make removing any of them pointless - so those two
+    // entries are not even drawn for anybody else.
+    in property <bool> is-root;
+    callback admin-delete();
+    callback admin-rename();
+    callback admin-recolor(c: color);
+    callback admin-timeout(seconds: int);
+    callback admin-untimeout();
+    callback admin-grant(seconds: int);
+    callback admin-revoke();
 
     // Room for the marked-author stripe down the left edge, taken out of the
     // row rather than drawn over the timestamp.
@@ -77,6 +93,58 @@ component ChatRow inherits Rectangle {
                     title: "Remove mark";
                     enabled: root.msg.marked;
                     activated => { root.clear-mark(); }
+                }
+            }
+            // Nothing below this point exists in an ordinary build.
+            if root.is-admin: MenuSeparator { }
+            if root.is-admin: Menu {
+                title: "Admin panel";
+                MenuItem {
+                    title: "Delete message";
+                    // A line the app wrote itself was never on the wire, so
+                    // there is no message for anyone else to delete.
+                    enabled: root.msg.mid != "";
+                    activated => { root.admin-delete(); }
+                }
+                MenuItem {
+                    title: "Change nickname...";
+                    enabled: root.msg.author-id != "";
+                    activated => { root.admin-rename(); }
+                }
+                Menu {
+                    title: "Nickname colour";
+                    enabled: root.msg.author-id != "";
+                    for choice in AuthorMarks.choices: MenuItem {
+                        title: choice.name;
+                        activated => { root.admin-recolor(choice.value); }
+                    }
+                }
+                Menu {
+                    title: "Timeout";
+                    enabled: root.msg.author-id != "";
+                    for choice in Timeouts.choices: MenuItem {
+                        title: choice.name;
+                        activated => { root.admin-timeout(choice.seconds); }
+                    }
+                }
+                MenuItem {
+                    title: "Remove timeout...";
+                    enabled: root.msg.author-id != "";
+                    activated => { root.admin-untimeout(); }
+                }
+                if root.is-root: MenuSeparator { }
+                if root.is-root: Menu {
+                    title: "Make administrator";
+                    enabled: root.msg.author-id != "";
+                    for choice in Grants.choices: MenuItem {
+                        title: choice.name;
+                        activated => { root.admin-grant(choice.seconds); }
+                    }
+                }
+                if root.is-root: MenuItem {
+                    title: "Remove administrator...";
+                    enabled: root.msg.author-id != "";
+                    activated => { root.admin-revoke(); }
                 }
             }
         }
@@ -158,6 +226,11 @@ export component ChatTab inherits VerticalLayout {
     in property <int> participant-count;
     in property <[MessageRow]> messages;
     in property <bool> hide-timestamps;
+    // Whether this build holds the admin key, which is the only thing that
+    // puts the Admin panel in a message's context menu.
+    in property <bool> is-admin;
+    // Whether this build holds the root key; only it may appoint anyone.
+    in property <bool> is-root;
     in-out property <string> message-input;
     // How much of the box is used up, and how much there is: counted in Rust
     // (AppState::set_input_length), which refuses a longer message, so the
@@ -183,6 +256,16 @@ export component ChatTab inherits VerticalLayout {
     // already in the chat and remembers the mark for the next launch.
     callback mark-author(author: string, c: color);
     callback unmark-author(author: string);
+    // The Admin panel's entries, each naming the message (and through it the
+    // person) they act on. Rust signs the order and puts it on the wire; the
+    // two that need something typed first open the dialog in app.slint.
+    callback admin-delete(mid: string);
+    callback admin-rename(author-id: string, author: string);
+    callback admin-recolor(author-id: string, author: string, c: color);
+    callback admin-timeout(author-id: string, author: string, seconds: int);
+    callback admin-untimeout(author-id: string, author: string);
+    callback admin-grant(author-id: string, author: string, seconds: int);
+    callback admin-revoke(author-id: string, author: string);
     // Every keystroke in the message box, so the offer above can follow it.
     callback input-edited(text: string);
     callback mention-picked(index: int);
@@ -323,6 +406,29 @@ export component ChatTab inherits VerticalLayout {
                 }
                 clear-mark => {
                     root.unmark-author(msg-row.author);
+                }
+                is-admin: root.is-admin;
+                admin-delete => {
+                    root.admin-delete(msg-row.mid);
+                }
+                admin-rename => {
+                    root.admin-rename(msg-row.author-id, msg-row.author);
+                }
+                admin-recolor(c) => {
+                    root.admin-recolor(msg-row.author-id, msg-row.author, c);
+                }
+                admin-timeout(s) => {
+                    root.admin-timeout(msg-row.author-id, msg-row.author, s);
+                }
+                admin-untimeout => {
+                    root.admin-untimeout(msg-row.author-id, msg-row.author);
+                }
+                is-root: root.is-root;
+                admin-grant(s) => {
+                    root.admin-grant(msg-row.author-id, msg-row.author, s);
+                }
+                admin-revoke => {
+                    root.admin-revoke(msg-row.author-id, msg-row.author);
                 }
             }
         }

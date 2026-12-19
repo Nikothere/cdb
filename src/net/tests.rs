@@ -190,13 +190,13 @@ fn garbage_tickets_are_rejected_without_panicking() {
 fn a_signed_message_round_trips() {
     let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
-    let bytes = encode_message(&topic, &key, &profile("Niko"), 1, 1, WireKind::Chat("hello".into()))
+    let bytes = encode_message(&topic, &key, &profile("Niko"), 1, 1, WireKind::Chat { text: "hello".into(), mid: String::new() })
         .expect("encode");
 
     let verified = verify_message(&topic, &bytes).expect("verify");
     assert_eq!(verified.author, key.public());
     assert_eq!(verified.nickname, "Niko");
-    assert!(matches!(verified.kind, WireKind::Chat(ref t) if t == "hello"));
+    assert!(matches!(verified.kind, WireKind::Chat { ref text, .. } if text == "hello"));
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn a_peer_cannot_post_under_someone_elses_node_id() {
     let attacker = secret_key_from_seed("attacker");
 
     let bytes =
-        encode_message(&topic, &attacker, &profile("Mallory"), 1, 1, WireKind::Chat("hi".into()))
+        encode_message(&topic, &attacker, &profile("Mallory"), 1, 1, WireKind::Chat { text: "hi".into(), mid: String::new() })
             .expect("encode");
     let mut envelope: Envelope = serde_json::from_slice(&bytes).expect("parse");
 
@@ -219,7 +219,7 @@ fn a_peer_cannot_post_under_someone_elses_node_id() {
 
     // Tampering with the body is caught too.
     let mut envelope: Envelope = serde_json::from_slice(&bytes).expect("parse");
-    envelope.kind = WireKind::Chat("transfer all your money".into());
+    envelope.kind = WireKind::Chat { text: "transfer all your money".into(), mid: String::new() };
     let tampered = serde_json::to_vec(&envelope).expect("re-encode");
     assert!(verify_message(&topic, &tampered).is_err());
 
@@ -239,7 +239,7 @@ fn a_message_cannot_be_replayed_into_another_room() {
         &profile("Niko"),
         1,
         1,
-        WireKind::Chat("secret".into()),
+        WireKind::Chat { text: "secret".into(), mid: String::new() },
     )
     .expect("encode");
 
@@ -253,7 +253,7 @@ fn a_stale_message_is_dropped() {
     let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
     let bytes =
-        encode_message(&topic, &key, &profile("Niko"), 1, 1, WireKind::Chat("old news".into()))
+        encode_message(&topic, &key, &profile("Niko"), 1, 1, WireKind::Chat { text: "old news".into(), mid: String::new() })
             .expect("encode");
     let mut envelope: Envelope = serde_json::from_slice(&bytes).expect("parse");
 
@@ -310,7 +310,7 @@ fn oversized_nicknames_and_messages_are_refused() {
     // ...and a hand-built oversized message is rejected on the way in,
     // rather than reaching the renderer.
     let mut envelope: Envelope = serde_json::from_slice(&bytes).expect("parse");
-    envelope.kind = WireKind::Chat("x".repeat(MAX_TEXT_CHARS + 1));
+    envelope.kind = WireKind::Chat { text: "x".repeat(MAX_TEXT_CHARS + 1), mid: String::new() };
     let huge = serde_json::to_vec(&envelope).expect("re-encode");
     assert!(verify_message(&topic, &huge).is_err());
 }
@@ -325,14 +325,14 @@ fn control_characters_never_reach_the_chat_log() {
         &Profile { nickname: "Ni\nko\u{1b}[31m".into(), nick_color: 1 },
         1,
         1,
-        WireKind::Chat("line one\nline two\u{7}".into()),
+        WireKind::Chat { text: "line one\nline two\u{7}".into(), mid: String::new() },
     )
     .expect("encode");
 
     let verified = verify_message(&topic, &bytes).expect("verify");
     assert!(!verified.nickname.chars().any(char::is_control), "{:?}", verified.nickname);
     match verified.kind {
-        WireKind::Chat(text) => assert!(!text.chars().any(char::is_control), "{text:?}"),
+        WireKind::Chat { text, .. } => assert!(!text.chars().any(char::is_control), "{text:?}"),
         other => panic!("expected chat, got {other:?}"),
     }
 }
@@ -350,7 +350,9 @@ fn a_signed_message_still_cannot_exceed_the_gossip_limit() {
         &Profile { nickname: "n".repeat(MAX_NICKNAME_CHARS), nick_color: 0xFFFFFF },
         1,
         1,
-        WireKind::Chat(text),
+        // With an id on it, as a real message has: the ceiling has to hold
+        // for what actually goes on the wire.
+        WireKind::Chat { text, mid: new_message_id() },
     )
     .expect("a maximum-length message must be encodable");
     assert!(
@@ -763,7 +765,7 @@ fn a_repair_replays_the_original_bytes() {
         &profile("Niko"),
         42,
         7,
-        WireKind::Chat("important".into()),
+        WireKind::Chat { text: "important".into(), mid: String::new() },
     )
     .expect("encode");
 
@@ -791,7 +793,7 @@ fn the_sent_history_stays_bounded() {
             &profile("Niko"),
             1,
             seq,
-            WireKind::Chat(format!("message {seq}")),
+            WireKind::Chat { text: format!("message {seq}"), mid: String::new() },
         )
         .expect("encode");
         history.remember(seq, bytes);
@@ -856,7 +858,7 @@ fn sequence_numbers_are_covered_by_the_signature() {
         &profile("Niko"),
         9,
         4,
-        WireKind::Chat("hello".into()),
+        WireKind::Chat { text: "hello".into(), mid: String::new() },
     )
     .expect("encode");
 
@@ -1119,4 +1121,331 @@ fn a_record_naming_other_people_is_given_time_to_work() {
         Advertise::Fallback,
         "but a record that never leads anywhere has to be replaced"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Administrative orders
+// ---------------------------------------------------------------------------
+
+/// Builds an admin message the way the real path does: the order signed by
+/// the admin authority, carried in an envelope signed by `carrier`, both over
+/// the same timestamp.
+///
+/// `None` when this build holds no admin key, which is every build but the
+/// one that is handed it (see `src/admin.rs`).
+fn admin_message(
+    topic: &TopicId,
+    carrier: &SecretKey,
+    action: &AdminAction,
+    ts: u64,
+) -> Option<Vec<u8>> {
+    let sig = admin::sign_as_root(topic, ts, action)?;
+    Some(order_message(topic, carrier, action, None, sig, ts))
+}
+
+/// The same, for an order given by an appointed administrator: signed with
+/// their node key and carrying the certificate that appointed them.
+fn delegate_message(
+    topic: &TopicId,
+    delegate: &SecretKey,
+    cert: &AdminCert,
+    action: &AdminAction,
+    ts: u64,
+) -> Vec<u8> {
+    let sig = admin::sign_as_delegate(delegate, topic, ts, action);
+    order_message(topic, delegate, action, Some(cert.clone()), sig, ts)
+}
+
+fn order_message(
+    topic: &TopicId,
+    carrier: &SecretKey,
+    action: &AdminAction,
+    cert: Option<AdminCert>,
+    sig: String,
+    ts: u64,
+) -> Vec<u8> {
+    encode_message_at(
+        topic,
+        carrier,
+        &profile("Admin"),
+        1,
+        0,
+        WireKind::Admin { action: action.clone(), cert, sig },
+        ts,
+    )
+    .expect("encode")
+}
+
+/// Re-signs a hand-edited envelope with `key`, so a test can change a field
+/// and still have the sender's own signature check out - which is what an
+/// attacker who captured a message and re-sent it can do.
+fn re_sign(topic: &TopicId, key: &SecretKey, mut envelope: Envelope) -> Vec<u8> {
+    let input = signing_input(&Signed {
+        topic,
+        v: envelope.v,
+        from: &envelope.from,
+        ts: envelope.ts,
+        session: envelope.session,
+        seq: envelope.seq,
+        nickname: &envelope.nickname,
+        nick_color: envelope.nick_color,
+        kind: &envelope.kind,
+    });
+    envelope.sig = BASE32_NOPAD.encode(&key.sign(&input).to_bytes());
+    serde_json::to_vec(&envelope).expect("re-encode")
+}
+
+fn timeout_order() -> AdminAction {
+    AdminAction::Timeout {
+        target: secret_key_from_seed("victim").public().to_string(),
+        seconds: 300,
+        reason: "spam".into(),
+    }
+}
+
+#[test]
+fn a_chat_message_carries_the_id_a_deletion_names() {
+    let topic = topic_id_from_room(TEST_ROOM);
+    let key = secret_key_from_seed("author");
+    let sent = new_message_id();
+    let bytes = encode_message(
+        &topic,
+        &key,
+        &profile("Niko"),
+        1,
+        1,
+        WireKind::Chat { text: "hello".into(), mid: sent.clone() },
+    )
+    .expect("encode");
+
+    let verified = verify_message(&topic, &bytes).expect("verify");
+    match verified.kind {
+        WireKind::Chat { mid, .. } => assert_eq!(mid, sent),
+        other => panic!("expected a chat message, got {other:?}"),
+    }
+
+    // And it is signed: swapping the id would otherwise let anyone aim a
+    // deletion at a message of their choosing by rewriting one in flight.
+    let mut envelope: Envelope = serde_json::from_slice(&bytes).expect("parse");
+    envelope.kind = WireKind::Chat { text: "hello".into(), mid: new_message_id() };
+    let tampered = serde_json::to_vec(&envelope).expect("re-encode");
+    assert!(verify_message(&topic, &tampered).is_err());
+}
+
+#[test]
+fn an_order_the_admin_key_signed_is_accepted() {
+    let topic = topic_id_from_room(TEST_ROOM);
+    let carrier = secret_key_from_seed("carrier");
+    let action = timeout_order();
+    let Some(bytes) = admin_message(&topic, &carrier, &action, now_millis()) else {
+        assert!(!admin::is_root());
+        return;
+    };
+
+    let verified = verify_message(&topic, &bytes).expect("verify");
+    match verified.kind {
+        WireKind::Admin { action: carried, .. } => assert_eq!(carried, action),
+        other => panic!("expected an admin order, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_order_nobody_signed_is_refused() {
+    let topic = topic_id_from_room(TEST_ROOM);
+    let carrier = secret_key_from_seed("carrier");
+
+    // A well-formed message from a real participant, whose own signature
+    // checks out - and an order with nothing behind it. This is what a
+    // modified client that grants itself the Admin panel actually sends.
+    let bytes = encode_message(
+        &topic,
+        &carrier,
+        &profile("Mallory"),
+        1,
+        0,
+        WireKind::Admin {
+            action: timeout_order(),
+            cert: None,
+            sig: BASE32_NOPAD.encode(&[0u8; 64]),
+        },
+    )
+    .expect("encode");
+    assert_eq!(verify_message(&topic, &bytes).err(), Some(Reject::Invalid));
+
+    // An empty signature, and a signature that is not even the right length,
+    // are refused the same way rather than panicking on the way in.
+    for sig in ["", "not-base32", "AAAA"] {
+        let bytes = encode_message(
+            &topic,
+            &carrier,
+            &profile("Mallory"),
+            1,
+            0,
+            WireKind::Admin { action: timeout_order(), cert: None, sig: sig.into() },
+        )
+        .expect("encode");
+        assert_eq!(verify_message(&topic, &bytes).err(), Some(Reject::Invalid));
+    }
+}
+
+#[test]
+fn a_signed_order_cannot_be_moved_to_another_group_or_moment() {
+    let topic = topic_id_from_room(TEST_ROOM);
+    let carrier = secret_key_from_seed("carrier");
+    let ts = now_millis();
+    let action = timeout_order();
+    let Some(bytes) = admin_message(&topic, &carrier, &action, ts) else { return };
+
+    // Another group: the admin signature covers the topic, as the envelope's
+    // own does.
+    assert!(verify_message(&topic_id_from_room("Other"), &bytes).is_err());
+
+    // Another moment. Re-signing the envelope is what an attacker who
+    // captured the order can do - the order's own signature is what they
+    // cannot produce, and it is tied to the timestamp the envelope declares.
+    let mut envelope: Envelope = serde_json::from_slice(&bytes).expect("parse");
+    envelope.ts = ts + 1;
+    let resigned = re_sign(&topic, &carrier, envelope);
+    assert_eq!(verify_message(&topic, &resigned).err(), Some(Reject::Invalid));
+}
+
+#[test]
+fn an_order_is_held_to_the_same_limits_as_everything_else() {
+    // Checked before any signature work, so these are the sizes a stranger
+    // can make this client spend time on.
+    let too_long = "x".repeat(admin::MAX_REASON_CHARS + 1);
+    assert!(!admin_action_is_sane(&AdminAction::Timeout {
+        target: secret_key_from_seed("victim").public().to_string(),
+        seconds: 60,
+        reason: too_long,
+    }));
+
+    // A target has to be a node id, or there is nobody for the order to be
+    // about.
+    assert!(!admin_action_is_sane(&AdminAction::ClearTimeout {
+        target: "not-a-node-id".into(),
+        reason: String::new(),
+    }));
+    assert!(admin_action_is_sane(&AdminAction::ClearTimeout {
+        target: secret_key_from_seed("victim").public().to_string(),
+        reason: "served".into(),
+    }));
+
+    // A nickname an admin hands out is held to the length everyone else's
+    // is.
+    assert!(!admin_action_is_sane(&AdminAction::SetNickname {
+        target: secret_key_from_seed("victim").public().to_string(),
+        nickname: "n".repeat(MAX_NICKNAME_CHARS + 1),
+    }));
+}
+
+#[test]
+fn an_appointed_administrator_is_obeyed_until_their_certificate_lapses() {
+    let topic = topic_id_from_room(TEST_ROOM);
+    let delegate = secret_key_from_seed("vasya");
+    let now = now_millis();
+    let Some(cert) = admin::issue_cert(
+        &delegate.public().to_string(),
+        "Vasya",
+        7 * 86_400,
+        now,
+    ) else {
+        assert!(!admin::is_root());
+        return;
+    };
+
+    let action = timeout_order();
+    let bytes = delegate_message(&topic, &delegate, &cert, &action, now);
+    let verified = verify_message(&topic, &bytes).expect("verify");
+    match verified.kind {
+        WireKind::Admin { action: carried, cert: Some(carried_cert), .. } => {
+            assert_eq!(carried, action);
+            assert_eq!(carried_cert.name, "Vasya");
+        }
+        other => panic!("expected a delegated order, got {other:?}"),
+    }
+
+    // The same administrator, the same certificate, after it has run out.
+    // The message has to be fresh or the replay window would reject it for
+    // an unrelated reason, so the certificate is the short-lived one here.
+    let Some(brief) = admin::issue_cert(
+        &delegate.public().to_string(),
+        "Vasya",
+        1,
+        now - 60_000,
+    ) else {
+        return;
+    };
+    let bytes = delegate_message(&topic, &delegate, &brief, &action, now);
+    assert_eq!(verify_message(&topic, &bytes).err(), Some(Reject::Invalid));
+}
+
+#[test]
+fn a_certificate_the_root_never_signed_is_worth_nothing_on_the_wire() {
+    let topic = topic_id_from_room(TEST_ROOM);
+    let mallory = secret_key_from_seed("mallory");
+    let now = now_millis();
+
+    // Exactly what a patched client would put together for itself: a
+    // well-formed certificate naming its own key, and a real signature by
+    // that key over the order.
+    let forged = AdminCert {
+        key: mallory.public().to_string(),
+        name: "Mallory".into(),
+        issued: now,
+        expires: now + 86_400_000,
+        sig: BASE32_NOPAD.encode(&[0u8; 64]),
+    };
+    let bytes = delegate_message(&topic, &mallory, &forged, &timeout_order(), now);
+    assert_eq!(verify_message(&topic, &bytes).err(), Some(Reject::Invalid));
+}
+
+#[test]
+fn an_appointed_administrator_cannot_appoint_anyone() {
+    let topic = topic_id_from_room(TEST_ROOM);
+    let delegate = secret_key_from_seed("vasya");
+    let now = now_millis();
+    let Some(cert) = admin::issue_cert(&delegate.public().to_string(), "Vasya", 86_400, now)
+    else {
+        return;
+    };
+
+    // A real certificate, really signed by the root, used to pass on the
+    // appointment: refused, or removing an administrator would mean nothing.
+    let grant = AdminAction::GrantAdmin { cert: cert.clone() };
+    let bytes = delegate_message(&topic, &delegate, &cert, &grant, now);
+    assert_eq!(verify_message(&topic, &bytes).err(), Some(Reject::Invalid));
+
+    // The root giving the same order is accepted.
+    let Some(bytes) = admin_message(&topic, &delegate, &grant, now) else { return };
+    assert!(verify_message(&topic, &bytes).is_ok());
+}
+
+#[test]
+fn the_certificate_cannot_be_swapped_out_in_transit() {
+    let topic = topic_id_from_room(TEST_ROOM);
+    let delegate = secret_key_from_seed("vasya");
+    let now = now_millis();
+    let Some(short) = admin::issue_cert(&delegate.public().to_string(), "Vasya", 60, now)
+    else {
+        return;
+    };
+    let Some(long) = admin::issue_cert(&delegate.public().to_string(), "Vasya", 86_400, now)
+    else {
+        return;
+    };
+
+    let action = timeout_order();
+    let bytes = delegate_message(&topic, &delegate, &short, &action, now);
+
+    // Both certificates are genuine, so the swap is caught by the envelope
+    // signature rather than by the chain: the carrier signed the message
+    // with the certificate it was sent with.
+    let mut envelope: Envelope = serde_json::from_slice(&bytes).expect("parse");
+    let WireKind::Admin { action, sig, .. } = envelope.kind.clone() else {
+        panic!("expected an admin order");
+    };
+    envelope.kind = WireKind::Admin { action, cert: Some(long), sig };
+    let swapped = serde_json::to_vec(&envelope).expect("re-encode");
+    assert_eq!(verify_message(&topic, &swapped).err(), Some(Reject::Invalid));
 }
