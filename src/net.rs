@@ -42,7 +42,13 @@ const TICKET_PREFIX: &str = "p2pchat:";
 /// rebuilding anything (see [`admin`]). A peer speaking another version is
 /// ignored rather than misread, and there is deliberately no fallback to an
 /// older one.
-const PROTOCOL_VERSION: u8 = 4;
+///
+/// v5 carries no new fields at all. It exists to cut off the builds that
+/// trust a root key which has since been published by accident: those
+/// clients would otherwise keep obeying whoever holds that key. Refusing to
+/// speak to them is the whole point, so this must never be made backwards
+/// compatible.
+const PROTOCOL_VERSION: u8 = 5;
 
 /// Ceiling for a single gossip message, which must match across the network
 /// or large messages become undeliverable for whoever configured less.

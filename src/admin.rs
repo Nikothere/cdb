@@ -32,7 +32,7 @@
 use std::str::FromStr;
 use std::sync::OnceLock;
 
-use data_encoding::{BASE32_NOPAD, HEXLOWER_PERMISSIVE};
+use data_encoding::BASE32_NOPAD;
 use iroh::{PublicKey, SecretKey};
 use iroh_base::Signature;
 use iroh_gossip::proto::TopicId;
@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 /// The root's public key, hex-encoded: the one key every build trusts on
 /// sight. Present in every build, root or not.
 pub const ROOT_PUBLIC_KEY_HEX: &str =
-    "8544d6a72e835b42bbaebed245560f60126ccf94725dc1f68526230f2f963694";
+    "7310fa89d66d7df93c99bd273b7418431a65423772e7949eb682102da409a286";
 
 /// Longest reason accepted on a timeout, on lifting one, or on removing an
 /// administrator.
@@ -269,9 +269,24 @@ fn order_bytes(topic: &TopicId, ts: u64, action: &AdminAction) -> Vec<u8> {
     out
 }
 
+/// A fixed key pair the tests act as the root with.
+///
+/// The crypto has to be exercised whether or not this checkout holds the
+/// real private key - and with the key now opt-in at build time (see
+/// `build.rs`), an ordinary `cargo test` holds none. Without this the
+/// signature tests would "pass" by returning early, which is the one way a
+/// test suite can be worse than no test suite at all.
+#[cfg(test)]
+const TEST_ROOT_SECRET: [u8; 32] = [42u8; 32];
+
 /// The root's public key, parsed once.
 fn root_public_key() -> Option<&'static PublicKey> {
     static KEY: OnceLock<Option<PublicKey>> = OnceLock::new();
+    #[cfg(test)]
+    return KEY
+        .get_or_init(|| Some(SecretKey::from_bytes(&TEST_ROOT_SECRET).public()))
+        .as_ref();
+    #[cfg(not(test))]
     KEY.get_or_init(|| PublicKey::from_str(ROOT_PUBLIC_KEY_HEX).ok())
         .as_ref()
 }
@@ -283,9 +298,14 @@ fn root_public_key() -> Option<&'static PublicKey> {
 /// an environment variable or a file dropped next to it.
 fn root_secret_key() -> Option<&'static SecretKey> {
     static KEY: OnceLock<Option<SecretKey>> = OnceLock::new();
+    #[cfg(test)]
+    return KEY
+        .get_or_init(|| Some(SecretKey::from_bytes(&TEST_ROOT_SECRET)))
+        .as_ref();
+    #[cfg(not(test))]
     KEY.get_or_init(|| {
         let hex = option_env!("CDB_ADMIN_SECRET_KEY")?.trim();
-        let bytes = HEXLOWER_PERMISSIVE.decode(hex.as_bytes()).ok()?;
+        let bytes = data_encoding::HEXLOWER_PERMISSIVE.decode(hex.as_bytes()).ok()?;
         let bytes = <[u8; 32]>::try_from(bytes.as_slice()).ok()?;
         let key = SecretKey::from_bytes(&bytes);
         // A key that does not match the public key every other client checks

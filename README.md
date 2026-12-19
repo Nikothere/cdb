@@ -87,7 +87,7 @@ the root's alone, and it is enforced at verification, not only in the UI.
 
 | File | Built with the key? | For |
 | --- | --- | --- |
-| `cdb-admin` | yes | You. Root authority, permanent. Says so in the chat on startup. |
+| `cdb-admin` | yes (`CDB_ROOT_BUILD=1`) | You. Root authority, permanent. Says so in the chat on startup. |
 | `cdb-client` | no | Everyone else. Can be appointed an administrator; cannot appoint. |
 
 Note that the Admin panel's code is in both — in `cdb-client` it stays shut
@@ -98,19 +98,41 @@ included.
 
 ## Building
 
-The GUI needs the libraries in `shell.nix`:
+The GUI needs the libraries in `shell.nix`. **A plain build is always the
+ordinary client**, whether or not `admin_key.hex` is sitting in the
+directory:
 
 ```sh
-nix-shell --run 'cargo build --release'
+nix-shell --run 'cargo build --release'          # client
 ```
 
-The binary lands in `target/release/p2p-chat`. The two copies here were made
-with:
+The root binary needs the key asked for by name:
 
 ```sh
-nix-shell --run 'cargo build --release' && cp target/release/p2p-chat cdb-admin
-nix-shell --run 'CDB_ADMIN_SECRET_KEY= cargo build --release' && cp target/release/p2p-chat cdb-client
+nix-shell --run 'CDB_ROOT_BUILD=1 cargo build --release'
+cp target/release/p2p-chat cdb-admin             # keep; never upload
 ```
+
+This default is the safe way round, and it is that way round because the
+other way cost a root key: an ordinary
+`cargo build --release --target x86_64-pc-windows-gnu` embedded the key, the
+resulting .exe went into a public release, and since root authority cannot be
+revoked the only remedy was a new root key plus a protocol bump that cut off
+every older build.
+
+### Anything you are going to publish
+
+Use the script. It builds with the key explicitly out of the environment and
+then checks the bytes it produced, refusing to copy a binary that contains
+the root secret:
+
+```sh
+nix-shell --run './make-release.sh'                            # this machine
+nix-shell --run './make-release.sh x86_64-pc-windows-gnu'      # Windows
+```
+
+Publish only what lands in `release/`. Never upload anything out of
+`target/`, and never upload `cdb-admin`.
 
 These binaries link against `/nix/store` paths, so they run on this machine
 and other NixOS machines with the same libraries — not on a plain
@@ -121,7 +143,7 @@ target system; `shell.nix` already carries the mingw setup for
 To build a root binary without the key touching the working tree:
 
 ```sh
-CDB_ADMIN_SECRET_KEY=<64 hex chars> nix-shell --run 'cargo build --release'
+CDB_ROOT_BUILD=1 CDB_ADMIN_SECRET_KEY=<64 hex chars> nix-shell --run 'cargo build --release'
 ```
 
 ## Rotating the root key
@@ -139,8 +161,13 @@ does not require it.
 
 ## Wire compatibility
 
-The protocol version is 4 (`PROTOCOL_VERSION` in `src/net.rs`): v3 added the
+The protocol version is 5 (`PROTOCOL_VERSION` in `src/net.rs`): v3 added the
 message id a deletion names and administrative orders, v4 added the
-certificate an order can carry. A client on an older version is told the peer
-is running a different build rather than quietly misreading it — so everyone
-in a group has to be on the same version.
+certificate an order can carry, and v5 adds nothing at all — it exists to cut
+off builds that trust the root key which was published by accident, since
+those clients would otherwise go on obeying whoever holds it. That one must
+never be made backwards compatible.
+
+A client on an older version is told the peer is running a different build
+rather than quietly misreading it, so everyone in a group has to be on the
+same version.
