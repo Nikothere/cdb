@@ -8,7 +8,7 @@ use super::*;
 const TEST_ROOM: &str = "Dev";
 
 fn profile(nickname: &str) -> Profile {
-    Profile { nickname: nickname.into(), nick_color: 0x64B4FF }
+    Profile { nickname: nickname.into(), nick_color: 0x64B4FF, role: String::new() }
 }
 
 // ---------------------------------------------------------------------------
@@ -269,6 +269,7 @@ fn a_stale_message_is_dropped() {
         seq: envelope.seq,
         nickname: &envelope.nickname,
         nick_color: envelope.nick_color,
+        role: &envelope.role,
         kind: &envelope.kind,
     });
     envelope.sig = BASE32_NOPAD.encode(&key.sign(&input).to_bytes());
@@ -298,7 +299,7 @@ fn oversized_nicknames_and_messages_are_refused() {
     let bytes = encode_message(
         &topic,
         &key,
-        &Profile { nickname: long_nick, nick_color: 1 },
+        &Profile { nickname: long_nick, nick_color: 1, role: String::new() },
         1,
         0,
         WireKind::Announce,
@@ -322,7 +323,7 @@ fn control_characters_never_reach_the_chat_log() {
     let bytes = encode_message(
         &topic,
         &key,
-        &Profile { nickname: "Ni\nko\u{1b}[31m".into(), nick_color: 1 },
+        &Profile { nickname: "Ni\nko\u{1b}[31m".into(), nick_color: 1, role: String::new() },
         1,
         1,
         WireKind::Chat { text: "line one\nline two\u{7}".into(), mid: String::new() },
@@ -347,7 +348,7 @@ fn a_signed_message_still_cannot_exceed_the_gossip_limit() {
     let bytes = encode_message(
         &topic,
         &key,
-        &Profile { nickname: "n".repeat(MAX_NICKNAME_CHARS), nick_color: 0xFFFFFF },
+        &Profile { nickname: "n".repeat(MAX_NICKNAME_CHARS), nick_color: 0xFFFFFF, role: String::new() },
         1,
         1,
         // With an id on it, as a real message has: the ceiling has to hold
@@ -1010,6 +1011,7 @@ fn skewed_message(topic: &TopicId, key: &SecretKey, offset: u64) -> Vec<u8> {
         seq: envelope.seq,
         nickname: &envelope.nickname,
         nick_color: envelope.nick_color,
+        role: &envelope.role,
         kind: &envelope.kind,
     });
     envelope.sig = BASE32_NOPAD.encode(&key.sign(&input).to_bytes());
@@ -1189,6 +1191,7 @@ fn re_sign(topic: &TopicId, key: &SecretKey, mut envelope: Envelope) -> Vec<u8> 
         seq: envelope.seq,
         nickname: &envelope.nickname,
         nick_color: envelope.nick_color,
+        role: &envelope.role,
         kind: &envelope.kind,
     });
     envelope.sig = BASE32_NOPAD.encode(&key.sign(&input).to_bytes());
@@ -1230,6 +1233,70 @@ fn a_chat_message_carries_the_id_a_deletion_names() {
     envelope.kind = WireKind::Chat { text: "hello".into(), mid: new_message_id() };
     let tampered = serde_json::to_vec(&envelope).expect("re-encode");
     assert!(verify_message(&topic, &tampered).is_err());
+}
+
+#[test]
+fn a_role_travels_with_every_message_and_is_covered_by_the_signature() {
+    let topic = topic_id_from_room(TEST_ROOM);
+    let key = secret_key_from_seed("author");
+    let wearing = Profile { nickname: "Niko".into(), nick_color: 0x64B4FF, role: "MOD".into() };
+    let bytes = encode_message(&topic, &key, &wearing, 1, 1, WireKind::Announce).expect("encode");
+    assert_eq!(verify_message(&topic, &bytes).expect("verify").role, "MOD");
+
+    // Promoting oneself by editing a captured message breaks its signature,
+    // the same way editing the nickname does.
+    let mut envelope: Envelope = serde_json::from_slice(&bytes).expect("parse");
+    envelope.role = "OWNR".into();
+    let tampered = serde_json::to_vec(&envelope).expect("re-encode");
+    assert!(verify_message(&topic, &tampered).is_err());
+}
+
+#[test]
+fn a_role_no_build_knows_is_worn_as_none() {
+    let topic = topic_id_from_room(TEST_ROOM);
+    let key = secret_key_from_seed("author");
+
+    // Invented by hand and properly signed: there is nothing to forge here,
+    // only a tag this build has no pill for, which is drawn as no role.
+    let bytes = encode_message(&topic, &key, &profile("Niko"), 1, 1, WireKind::Announce)
+        .expect("encode");
+    let mut envelope: Envelope = serde_json::from_slice(&bytes).expect("parse");
+    envelope.role = "KING".into();
+    let bytes = re_sign(&topic, &key, envelope);
+    assert_eq!(verify_message(&topic, &bytes).expect("verify").role, "");
+
+    // One too long for the protocol does not even get that far: it is over
+    // a size limit, and those are checked before any crypto.
+    let bytes = encode_message(&topic, &key, &profile("Niko"), 1, 1, WireKind::Announce)
+        .expect("encode");
+    let mut envelope: Envelope = serde_json::from_slice(&bytes).expect("parse");
+    envelope.role = "R".repeat(admin::MAX_ROLE_CHARS + 1);
+    let bytes = re_sign(&topic, &key, envelope);
+    assert_eq!(verify_message(&topic, &bytes).err(), Some(Reject::Invalid));
+}
+
+#[test]
+fn an_order_naming_a_role_that_does_not_exist_is_thrown_away() {
+    let topic = topic_id_from_room(TEST_ROOM);
+    let carrier = secret_key_from_seed("carrier");
+    let target = secret_key_from_seed("victim").public().to_string();
+
+    let real = AdminAction::SetRole { target: target.clone(), role: "MOD".into() };
+    let Some(bytes) = admin_message(&topic, &carrier, &real, now_millis()) else {
+        assert!(!admin::is_root());
+        return;
+    };
+    let verified = verify_message(&topic, &bytes).expect("verify");
+    match verified.kind {
+        WireKind::Admin { action, .. } => assert_eq!(action, real),
+        other => panic!("expected an admin order, got {other:?}"),
+    }
+
+    // Even with the root's own signature on it: an order can only name a
+    // role every client has, or the pill it asks for is one nobody draws.
+    let invented = AdminAction::SetRole { target, role: "KING".into() };
+    let bytes = admin_message(&topic, &carrier, &invented, now_millis()).expect("encode");
+    assert_eq!(verify_message(&topic, &bytes).err(), Some(Reject::Invalid));
 }
 
 #[test]

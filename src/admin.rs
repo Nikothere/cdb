@@ -50,6 +50,65 @@ pub const MAX_REASON_CHARS: usize = 200;
 pub const MAX_MESSAGE_ID_CHARS: usize = 32;
 /// Longest name a certificate may carry.
 pub const MAX_ADMIN_NAME_CHARS: usize = 32;
+/// Longest role tag accepted, in characters. Every tag in [`ROLES`] is well
+/// inside it; the limit is what a stranger's claim is held to before
+/// anything else is done with it.
+pub const MAX_ROLE_CHARS: usize = 8;
+
+/// A rank an administrator can put on somebody: the pill drawn before their
+/// nickname in the chat.
+///
+/// The set is fixed and compiled in, rather than free text, so that a role
+/// means the same thing in everyone's client and nobody can write themselves
+/// a pill saying whatever they like. A tag this build does not know is
+/// treated as no role at all (see [`canonical_role`]), which is what keeps a
+/// future addition from drawing a blank badge here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Role {
+    /// What goes on the wire, in the config, and on the pill itself.
+    pub tag: &'static str,
+    /// What it is called in the Admin panel and in the chat line announcing
+    /// it.
+    pub name: &'static str,
+    /// The pill's background, `0xRRGGBB`. The tag on it is always white.
+    pub color: u32,
+}
+
+/// Every role there is, highest first - which is the order the Admin panel
+/// offers them in.
+pub const ROLES: &[Role] = &[
+    Role { tag: "OWNR", name: "Owner", color: 0x210567 },
+    Role { tag: "CWNR", name: "Co-owner", color: 0x00C8F0 },
+    Role { tag: "DEV", name: "Developer", color: 0x00D9FF },
+    Role { tag: "SPRV", name: "Supervisor", color: 0x4F378A },
+    Role { tag: "GM", name: "Game master", color: 0x210567 },
+    Role { tag: "MOD", name: "Moderator", color: 0x5C0B0B },
+    Role { tag: "CM", name: "Community manager", color: 0x5C0B0B },
+];
+
+/// The role `tag` names, or `None` for no role and for a tag this build does
+/// not know.
+pub fn role(tag: &str) -> Option<&'static Role> {
+    ROLES.iter().find(|role| role.tag == tag)
+}
+
+/// A role tag as this build will carry it: the tag itself if it names a
+/// role, and no role at all otherwise.
+///
+/// Applied to what a peer claims about itself before it is drawn, so an
+/// invented tag shows as nothing rather than as a pill of its own.
+pub fn canonical_role(tag: &str) -> String {
+    match role(tag) {
+        Some(role) => role.tag.to_string(),
+        None => String::new(),
+    }
+}
+
+/// Whether `tag` is a role an order may name: one of [`ROLES`], or the empty
+/// tag that takes a role off again.
+pub fn is_role_tag(tag: &str) -> bool {
+    tag.is_empty() || role(tag).is_some()
+}
 
 /// `seconds` on a timeout that lasts until an admin lifts it.
 pub const TIMEOUT_UNTIL_LIFTED: u64 = 0;
@@ -125,6 +184,12 @@ pub enum AdminAction {
     SetNickname { target: String, nickname: String },
     /// Re-colour the nickname of the user whose node id is `target`.
     SetNickColor { target: String, color: u32 },
+    /// Put a role on `target`, or take the one they have off again with an
+    /// empty tag (see [`ROLES`]).
+    ///
+    /// Any administrator may give this order, not only the root: a role is a
+    /// label on a nickname, and nothing in the protocol is decided by it.
+    SetRole { target: String, role: String },
     /// Stop `target` from talking for `seconds`
     /// ([`TIMEOUT_UNTIL_LIFTED`] for "until an admin says otherwise").
     Timeout {
@@ -156,6 +221,7 @@ impl AdminAction {
             AdminAction::GrantAdmin { cert } => Some(&cert.key),
             AdminAction::SetNickname { target, .. }
             | AdminAction::SetNickColor { target, .. }
+            | AdminAction::SetRole { target, .. }
             | AdminAction::Timeout { target, .. }
             | AdminAction::ClearTimeout { target, .. }
             | AdminAction::RevokeAdmin { target, .. } => Some(target),
@@ -249,6 +315,11 @@ pub fn action_bytes(action: &AdminAction) -> Vec<u8> {
             out.push(6);
             push_field(&mut out, target.as_bytes());
             push_field(&mut out, reason.as_bytes());
+        }
+        AdminAction::SetRole { target, role } => {
+            out.push(7);
+            push_field(&mut out, target.as_bytes());
+            push_field(&mut out, role.as_bytes());
         }
     }
     out
@@ -603,6 +674,46 @@ mod tests {
         let encoded = encode_cert(&cert);
         assert_eq!(decode_cert(&encoded).as_ref(), Some(&cert));
         assert!(decode_cert("not base32 at all").is_none());
+    }
+
+    #[test]
+    fn every_role_tag_is_distinct_and_within_the_wire_limit() {
+        for role in ROLES {
+            assert!(!role.tag.is_empty());
+            assert!(role.tag.chars().count() <= MAX_ROLE_CHARS, "{}", role.tag);
+            assert_eq!(ROLES.iter().filter(|r| r.tag == role.tag).count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_role_nobody_defined_is_no_role_at_all() {
+        assert_eq!(canonical_role("MOD"), "MOD");
+        // A tag from some other build, or one invented by hand: shown as
+        // nothing rather than as a pill of its own.
+        assert_eq!(canonical_role("KING"), "");
+        assert_eq!(canonical_role("mod"), "");
+        assert_eq!(canonical_role(""), "");
+        assert!(is_role_tag(""));
+        assert!(is_role_tag("OWNR"));
+        assert!(!is_role_tag("KING"));
+    }
+
+    #[test]
+    fn an_appointed_admin_may_set_a_role() {
+        let delegate = SecretKey::from_bytes(&[9u8; 32]);
+        let Some(cert) = issue_cert(&delegate.public().to_string(), "Vasya", 86_400, NOW) else {
+            assert!(!is_root());
+            return;
+        };
+        // Unlike appointing an administrator, this is not the root's alone.
+        let action = AdminAction::SetRole { target: victim(), role: "MOD".into() };
+        assert!(!action.requires_root());
+        let sig = sign_as_delegate(&delegate, &topic(), NOW, &action);
+        assert!(verify_order(&topic(), NOW, &action, Some(&cert), &sig));
+
+        // ...and the role it names is covered by the signature.
+        let promoted = AdminAction::SetRole { target: victim(), role: "OWNR".into() };
+        assert!(!verify_order(&topic(), NOW, &promoted, Some(&cert), &sig));
     }
 
     #[test]

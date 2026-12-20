@@ -36,6 +36,12 @@ export struct MessageRow {
     // and writes them to the config.
     marked: bool,
     mark-color: color,
+    // The role pill drawn before the nickname: the tag it reads ("MOD"), and
+    // the colour behind it. Both come from Rust (admin::ROLES), and the tag
+    // is empty on a line whose author has no role - which is every line the
+    // app wrote itself.
+    role: string,
+    role-color: color,
 }
 
 export struct PeerRow {
@@ -62,6 +68,16 @@ export struct MarkColor {
 export struct TimeoutChoice {
     name: string,
     seconds: int,
+}
+
+// One role the Admin panel's "Role" sub-menu offers: the tag that goes on
+// the wire and on the pill, what the entry reads, and the pill's colour.
+// Filled in from Rust (admin::ROLES), which is where the list lives, since
+// the tag is part of the protocol rather than only part of the window.
+export struct RoleChoice {
+    tag: string,
+    name: string,
+    color: color,
 }
 
 // One entry in the Admin panel's "Make administrator" sub-menu: how it

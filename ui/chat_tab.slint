@@ -1,6 +1,6 @@
 import { Palette, LineEdit, Button, ScrollView } from "std-widgets.slint";
 import { Metrics, M3IconButton, AppPalette, AuthorMarks, Timeouts, Grants } from "theme.slint";
-import { MessageRow } from "types.slint";
+import { MessageRow, RoleChoice } from "types.slint";
 
 // One chat line. Laid out by hand (instead of with a HorizontalLayout) so the
 // message body gets an explicit width: a layout would honour the text's
@@ -26,8 +26,11 @@ component ChatRow inherits Rectangle {
     // appoint one would make removing any of them pointless - so those two
     // entries are not even drawn for anybody else.
     in property <bool> is-root;
+    // The roles the Admin panel offers, straight from Rust (admin::ROLES).
+    in property <[RoleChoice]> role-choices;
     callback admin-delete();
     callback admin-rename();
+    callback admin-set-role(role: string);
     callback admin-recolor(c: color);
     callback admin-timeout(seconds: int);
     callback admin-untimeout();
@@ -37,8 +40,14 @@ component ChatRow inherits Rectangle {
     // Room for the marked-author stripe down the left edge, taken out of the
     // row rather than drawn over the timestamp.
     property <length> mark-gutter: root.msg.marked ? 6px : 0px;
-    property <length> gutter: root.mark-gutter
+    property <length> ts-gutter: root.mark-gutter
         + (root.hide-timestamp ? 0px : ts.preferred-width + Metrics.gap-sm);
+    property <bool> has-role: root.msg.role != "";
+    // The pill sits in a column of its own between the timestamp and the
+    // text, rather than inside it: the body is one styled-text run, and a
+    // run carries no background colour for a pill to be drawn with.
+    property <length> role-gutter: root.has-role ? badge.width + Metrics.gap-xs : 0px;
+    property <length> gutter: root.ts-gutter + root.role-gutter;
     property <length> text-width: max(40px, root.available-width - root.gutter);
     property <bool> has-quote: root.msg.quote != "";
     // Height the quote line takes above the body, zero when there is none.
@@ -110,6 +119,22 @@ component ChatRow inherits Rectangle {
                     title: "Change nickname...";
                     enabled: root.msg.author-id != "";
                     activated => { root.admin-rename(); }
+                }
+                // Any administrator may hand a role out, not only the
+                // root: it is a label on a nickname, and nothing in the
+                // protocol is decided by one.
+                Menu {
+                    title: "Role";
+                    enabled: root.msg.author-id != "";
+                    for choice in root.role-choices: MenuItem {
+                        title: choice.name + "  (" + choice.tag + ")";
+                        activated => { root.admin-set-role(choice.tag); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: "No role";
+                        activated => { root.admin-set-role(""); }
+                    }
                 }
                 Menu {
                     title: "Nickname colour";
@@ -204,6 +229,31 @@ component ChatRow inherits Rectangle {
             }
         }
 
+        // The author's role, as a pill before their nickname. Sized from
+        // the tag it holds, so a four-letter one is not cut off and a
+        // two-letter one wastes no room.
+        badge := Rectangle {
+            x: root.ts-gutter;
+            y: Metrics.gap-xs + root.quote-height;
+            width: root.has-role ? badge-text.preferred-width + 2 * Metrics.gap-xs : 0px;
+            height: root.msg.font-size * 1.15;
+            border-radius: self.height / 2;
+            background: root.msg.role-color;
+            visible: root.has-role;
+
+            // White on every pill: the colours are dark or saturated
+            // enough to carry it, and a tag that changed colour with its
+            // role would read as a different kind of thing each time.
+            badge-text := Text {
+                x: Metrics.gap-xs;
+                y: (parent.height - self.preferred-height) / 2;
+                text: root.msg.role;
+                color: #ffffff;
+                font-size: root.msg.font-size * 0.68;
+                font-weight: 700;
+            }
+        }
+
         body := StyledText {
             x: root.gutter;
             y: Metrics.gap-xs + root.quote-height;
@@ -231,6 +281,8 @@ export component ChatTab inherits VerticalLayout {
     in property <bool> is-admin;
     // Whether this build holds the root key; only it may appoint anyone.
     in property <bool> is-root;
+    // The roles the Admin panel offers, straight from Rust (admin::ROLES).
+    in property <[RoleChoice]> role-choices;
     in-out property <string> message-input;
     // How much of the box is used up, and how much there is: counted in Rust
     // (AppState::set_input_length), which refuses a longer message, so the
@@ -261,6 +313,7 @@ export component ChatTab inherits VerticalLayout {
     // two that need something typed first open the dialog in app.slint.
     callback admin-delete(mid: string);
     callback admin-rename(author-id: string, author: string);
+    callback admin-set-role(author-id: string, author: string, role: string);
     callback admin-recolor(author-id: string, author: string, c: color);
     callback admin-timeout(author-id: string, author: string, seconds: int);
     callback admin-untimeout(author-id: string, author: string);
@@ -413,6 +466,10 @@ export component ChatTab inherits VerticalLayout {
                 }
                 admin-rename => {
                     root.admin-rename(msg-row.author-id, msg-row.author);
+                }
+                role-choices: root.role-choices;
+                admin-set-role(r) => {
+                    root.admin-set-role(msg-row.author-id, msg-row.author, r);
                 }
                 admin-recolor(c) => {
                     root.admin-recolor(msg-row.author-id, msg-row.author, c);

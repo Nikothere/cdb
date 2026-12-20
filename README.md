@@ -11,16 +11,36 @@ panel**:
 | Delete message | Takes that one line out of the chat for everybody in the group. |
 | Change nickname… | Renames the message's author. The new name is applied on their own client and announced from there, so everyone picks it up the ordinary way. |
 | Nickname colour | Re-colours that user's nickname, the same way. |
+| Role ▸ | Puts a coloured pill before that person's nickname — OWNR, CWNR, DEV, SPRV, GM, MOD, CM — or **No role** to take it off again. |
 | Timeout ▸ | 1 minute, 5 minutes, 30 minutes, 1 hour, 5 hours, 24 hours, or until lifted. Asks for a reason (optional) before it goes out. |
 | Remove timeout… | Lifts a timeout, also with an optional reason. |
 | **Make administrator ▸** | *Root only.* 1 day, 7 days, 30 days, or until revoked. |
 | **Remove administrator…** | *Root only.* Ends an appointment early, with an optional reason. |
+
+Everything above the two bold entries is any administrator's to give,
+appointed ones included; the two bold ones are the root's alone.
 
 A timeout stops the person from sending: their own client refuses and says
 why, **and** every other client in the group drops anything that arrives from
 them while it lasts. The second half is what still holds if someone patches
 the first half out of their own build. Timeouts are written to the config, so
 closing the app is not a way out of one.
+
+## Roles
+
+A role is a label, and only a label: nothing in the protocol is decided by
+one, and no permission comes with it. The set is fixed and compiled in
+(`ROLES` in `src/admin.rs`), so a tag means the same thing in everybody's
+client and nobody can write themselves a pill reading whatever they like. A
+tag a client does not know — one from a newer build, say — is drawn as no
+role rather than as a blank badge.
+
+The order travels like a nickname change: it is applied on the client it
+names, and that client announces the result, so everyone picks the pill up
+the ordinary way and it survives a restart. Which also means, exactly as with
+a nickname, that somebody who patches their own build can announce a role
+they were never given. A role is worth no more than the nickname it sits
+next to — if it mattered, it would be a certificate.
 
 ## Who is an administrator
 
@@ -161,12 +181,13 @@ does not require it.
 
 ## Wire compatibility
 
-The protocol version is 5 (`PROTOCOL_VERSION` in `src/net.rs`): v3 added the
+The protocol version is 6 (`PROTOCOL_VERSION` in `src/net.rs`): v3 added the
 message id a deletion names and administrative orders, v4 added the
-certificate an order can carry, and v5 adds nothing at all — it exists to cut
+certificate an order can carry, v5 adds nothing at all — it exists to cut
 off builds that trust the root key which was published by accident, since
-those clients would otherwise go on obeying whoever holds it. That one must
-never be made backwards compatible.
+those clients would otherwise go on obeying whoever holds it, and that one
+must never be made backwards compatible — and v6 adds the role an author
+carries to every message.
 
 A client on an older version is told the peer is running a different build
 rather than quietly misreading it, so everyone in a group has to be on the

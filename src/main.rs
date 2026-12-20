@@ -170,6 +170,11 @@ struct AppState {
     /// the reason. Mirrored into the config so a restart does not wipe them
     /// (see `Config::admin_timeouts`).
     admin_timeouts: Vec<(String, i64, String)>,
+    /// The tag of the role an administrator put on this client, empty for
+    /// none (see `admin::ROLES`). Announced with everything this client
+    /// sends, which is how everyone else draws the pill before its
+    /// nickname, and written to the config so it outlives a restart.
+    own_role: String,
     /// This client's own node id, known before the network comes up, so a
     /// timeout restored from the config can be recognised as ours.
     own_id: String,
@@ -209,6 +214,7 @@ impl AppState {
         Profile {
             nickname: self.effective_nickname(),
             nick_color: color_to_u32(self.ui.get_nick_color()),
+            role: self.own_role.clone(),
         }
     }
 
@@ -222,6 +228,7 @@ impl AppState {
         config::Config {
             nickname: self.ui.get_nickname().to_string(),
             nick_color: color_to_u32(self.ui.get_nick_color()),
+            role: self.own_role.clone(),
             overlay_opacity: self.ui.get_overlay_opacity(),
             overlay_bg: color_to_u32(self.ui.get_overlay_bg()),
             message_text_size: self.ui.get_message_text_size(),
@@ -249,13 +256,13 @@ impl AppState {
     }
 
     fn push_system(&mut self, text: impl Into<String>) {
-        self.push_row("System", SYSTEM_COLOR, &text.into(), true, "", "");
+        self.push_row("System", SYSTEM_COLOR, "", &text.into(), true, "", "");
     }
 
     /// A system line the user is meant to act on, in red: it says why
     /// something they tried did not happen.
     fn push_alert(&mut self, text: impl Into<String>) {
-        self.push_row("System", ALERT_COLOR, &text.into(), true, "", "");
+        self.push_row("System", ALERT_COLOR, "", &text.into(), true, "", "");
     }
 
     /// Records which group the user is in (`None` for none at all) and tells
@@ -357,6 +364,7 @@ impl AppState {
         &mut self,
         author: &str,
         nick_color: u32,
+        role: &str,
         text: &str,
         is_system: bool,
         author_id: &str,
@@ -384,6 +392,9 @@ impl AppState {
         let line = markdown::build_line(author, nick_color, body_text, is_system, &room);
         let base_size = self.ui.get_message_text_size();
         let mark = self.author_mark(author, is_system);
+        // An unknown tag draws nothing rather than a blank pill, which is
+        // also what a line the app wrote itself gets.
+        let role = admin::role(role).filter(|_| !is_system);
         let row = MessageRow {
             timestamp: current_time().into(),
             body: line.body,
@@ -401,6 +412,8 @@ impl AppState {
             mentions_me: line.mentions_me,
             marked: mark.is_some(),
             mark_color: u32_to_color(mark.unwrap_or_default()),
+            role: role.map(|role| role.tag).unwrap_or_default().into(),
+            role_color: u32_to_color(role.map(|role| role.color).unwrap_or_default()),
         };
         // Taken before the row lands, while the list still has the layout the
         // reader is looking at: someone who scrolled up to read something is
@@ -623,7 +636,15 @@ impl AppState {
                     self.set_peers(peers);
                 }
                 NetEvent::MessageReceived { author, author_id, mid, text, visual } => {
-                    self.push_row(&author, visual.nick_color, &text, false, &author_id, &mid);
+                    self.push_row(
+                        &author,
+                        visual.nick_color,
+                        &visual.role,
+                        &text,
+                        false,
+                        &author_id,
+                        &mid,
+                    );
                 }
                 NetEvent::RoomSwitched { room, invite_ticket } => {
                     self.ui.set_invite_ticket(invite_ticket.into());
@@ -834,6 +855,35 @@ impl AppState {
                     self.push_system(format!(
                         "An administrator changed the colour of {who}'s nickname."
                     ));
+                }
+            }
+            AdminAction::SetRole { ref role, .. } => {
+                // Held to the roles this build knows before it is shown, so
+                // the line says the same thing the pill will.
+                let named = admin::role(role);
+                let what = named
+                    .map(|role| format!("the role {} ({})", role.name, role.tag))
+                    .unwrap_or_default();
+                if targets_me {
+                    // Applied at the source, exactly as a nickname is: the
+                    // role goes out with the next announcement, and that is
+                    // how everyone else comes to draw it.
+                    self.own_role = named.map(|role| role.tag.to_string()).unwrap_or_default();
+                    self.save_config();
+                    self.send_announce();
+                    match named {
+                        Some(_) => self.push_alert(format!("An administrator gave you {what}.")),
+                        None => self.push_alert("An administrator took your role away."),
+                    }
+                } else {
+                    match named {
+                        Some(_) => self.push_system(format!(
+                            "An administrator gave {who} {what}."
+                        )),
+                        None => self.push_system(format!(
+                            "An administrator took {who}'s role away."
+                        )),
+                    }
                 }
             }
             AdminAction::Timeout { ref target, seconds, ref reason } => {
@@ -1256,7 +1306,8 @@ impl AppState {
         // to carry the same id for a deletion to reach them both.
         let mid = net::new_message_id();
         let author_id = self.ui.get_peer_id().to_string();
-        self.push_row(&author, nick_color, &text, false, &author_id, &mid);
+        let role = self.own_role.clone();
+        self.push_row(&author, nick_color, &role, &text, false, &author_id, &mid);
         // Whatever the user was reading, their own line is what they want to
         // see now.
         self.ui.invoke_chat_pin_bottom();
@@ -1430,9 +1481,31 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_is_admin(admin::is_root());
     ui.set_is_root(admin::is_root());
 
+    // The roles the Admin panel offers, and the colour each pill is drawn
+    // in. Built from `admin::ROLES` rather than written out in the .slint
+    // file: the tag goes on the wire, so there has to be one list of them.
+    ui.set_role_choices(
+        Rc::new(VecModel::from(
+            admin::ROLES
+                .iter()
+                .map(|role| RoleChoice {
+                    tag: role.tag.into(),
+                    name: role.name.into(),
+                    color: u32_to_color(role.color),
+                })
+                .collect::<Vec<_>>(),
+        ))
+        .into(),
+    );
+
+    // Whatever role this client was last given, held to the roles this build
+    // knows: a tag hand-written into the config is no role at all.
+    let own_role = admin::canonical_role(&cfg.role);
+
     let initial_profile = Profile {
         nickname: ui.get_nickname().to_string(),
         nick_color: color_to_u32(ui.get_nick_color()),
+        role: own_role.clone(),
     };
     // Every launch starts in no group at all: there is no room anybody lands
     // in by default, so until the user creates or joins one the chat is read
@@ -1582,6 +1655,7 @@ fn main() -> Result<(), slint::PlatformError> {
         pending_admin: None,
         admin_timeout: None,
         admin_timeouts,
+        own_role,
         own_id,
         admin_cert,
         revoked_admins,
@@ -1725,6 +1799,15 @@ fn main() -> Result<(), slint::PlatformError> {
             state.borrow_mut().send_admin_order(AdminAction::SetNickColor {
                 target: author_id.to_string(),
                 color: color_to_u32(c),
+            });
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_admin_set_role(move |author_id, _author, role| {
+            state.borrow_mut().send_admin_order(AdminAction::SetRole {
+                target: author_id.to_string(),
+                role: role.to_string(),
             });
         });
     }

@@ -186,7 +186,7 @@ mod room {
 
     impl Client {
         pub fn profile(&self) -> Profile {
-            Profile { nickname: self.name.clone(), nick_color: 0x64B4FF }
+            Profile { nickname: self.name.clone(), nick_color: 0x64B4FF, role: String::new() }
         }
 
         /// Drains whatever has arrived, updating the client's view.
@@ -220,7 +220,7 @@ mod room {
             .map(|i| {
                 let name = format!("peer{i:02}");
                 let noop: Notify = Arc::new(|| {});
-                let profile = Profile { nickname: name.clone(), nick_color: 0x64B4FF };
+                let profile = Profile { nickname: name.clone(), nick_color: 0x64B4FF, role: String::new() };
                 let (tx, rx, done) = net::start_network(
                     noop,
                     net::random_secret_key(),

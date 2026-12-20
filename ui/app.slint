@@ -1,6 +1,6 @@
 import { Palette, ScrollView, LineEdit, Button } from "std-widgets.slint";
 import { Metrics, M3IconButton, M3SegmentedItem, AppPalette } from "theme.slint";
-import { MessageRow, PeerRow, GroupRow } from "types.slint";
+import { MessageRow, PeerRow, GroupRow, RoleChoice } from "types.slint";
 import { ChatTab } from "chat_tab.slint";
 import { GroupsTab } from "groups_tab.slint";
 import { SettingsTab } from "settings_tab.slint";
@@ -66,6 +66,10 @@ export component AppWindow inherits Window {
     // Whether it holds the root key, which is what may appoint and remove
     // administrators. Always false in an appointed administrator's client.
     in-out property <bool> is-root: false;
+    // The roles the Admin panel's "Role" sub-menu offers, filled in from
+    // Rust (admin::ROLES): the tag that goes on the wire, what the entry
+    // reads, and the colour its pill is drawn in.
+    in property <[RoleChoice]> role-choices;
     // The Admin panel's one dialog, for the orders that need something typed
     // first: a new nickname, or the reason a timeout is given or lifted.
     // Rust holds the order it belongs to and fills these in (see
@@ -125,6 +129,7 @@ export component AppWindow inherits Window {
     callback mention-cancelled();
     callback admin-delete(mid: string);
     callback admin-rename(author-id: string, author: string);
+    callback admin-set-role(author-id: string, author: string, role: string);
     callback admin-recolor(author-id: string, author: string, c: color);
     callback admin-timeout(author-id: string, author: string, seconds: int);
     callback admin-untimeout(author-id: string, author: string);
@@ -347,6 +352,8 @@ export component AppWindow inherits Window {
                 is-admin: root.is-admin;
                 admin-delete(mid) => { root.admin-delete(mid); }
                 admin-rename(id, a) => { root.admin-rename(id, a); }
+                role-choices: root.role-choices;
+                admin-set-role(id, a, r) => { root.admin-set-role(id, a, r); }
                 admin-recolor(id, a, c) => { root.admin-recolor(id, a, c); }
                 admin-timeout(id, a, s) => { root.admin-timeout(id, a, s); }
                 admin-untimeout(id, a) => { root.admin-untimeout(id, a); }

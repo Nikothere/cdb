@@ -12,6 +12,13 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     pub nickname: String,
     pub nick_color: u32,
+    /// The tag of the role an administrator put on this client, or empty for
+    /// none (see `admin::ROLES`).
+    ///
+    /// Kept so a role outlives a restart, the way a nickname does. Worth
+    /// nothing by itself: it is a label this client announces about itself,
+    /// and a tag no build knows is drawn as no role at all.
+    pub role: String,
     pub overlay_opacity: f32,
     pub overlay_bg: u32,
     pub message_text_size: f32,
@@ -82,6 +89,7 @@ impl Default for Config {
         Self {
             nickname: "Niko".into(),
             nick_color: 0x64b4ff,
+            role: String::new(),
             overlay_opacity: 0.88,
             overlay_bg: 0x000000,
             message_text_size: 15.0,

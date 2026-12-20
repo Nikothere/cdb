@@ -48,7 +48,11 @@ const TICKET_PREFIX: &str = "p2pchat:";
 /// clients would otherwise keep obeying whoever holds that key. Refusing to
 /// speak to them is the whole point, so this must never be made backwards
 /// compatible.
-const PROTOCOL_VERSION: u8 = 5;
+///
+/// v6 adds the role an author carries ([`admin::Role`]) to every message, so
+/// the pill before their nickname is drawn by everyone who hears them rather
+/// than only by whoever was listening when the role was given.
+const PROTOCOL_VERSION: u8 = 6;
 
 /// Ceiling for a single gossip message, which must match across the network
 /// or large messages become undeliverable for whoever configured less.
@@ -222,16 +226,28 @@ pub type Notify = Arc<dyn Fn() + Send + Sync>;
 pub struct Profile {
     pub nickname: String,
     pub nick_color: u32,
+    /// The tag of the role an administrator put on this client, or empty
+    /// for none (see [`admin::ROLES`]).
+    ///
+    /// Carried the same way the nickname and its colour are: the order that
+    /// sets it is applied on the client it names, and that client announces
+    /// the result. Which means, exactly as with a nickname, that a patched
+    /// build can claim a role it was never given - a pill is a label, and
+    /// nothing in this protocol is decided by one.
+    pub role: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct PeerVisual {
     pub nick_color: u32,
+    /// The author's role tag, already held to [`admin::ROLES`], so the UI
+    /// can look the pill's colour up without checking it again.
+    pub role: String,
 }
 
 impl Default for PeerVisual {
     fn default() -> Self {
-        Self { nick_color: 0x64B4FF }
+        Self { nick_color: 0x64B4FF, role: String::new() }
     }
 }
 
@@ -660,6 +676,9 @@ struct Envelope {
     nickname: String,
     #[serde(default = "default_nick_color")]
     nick_color: u32,
+    /// The author's role tag, as they claim it (see [`Profile::role`]).
+    #[serde(default)]
+    role: String,
     kind: WireKind,
     /// Base32 ed25519 signature over [`signing_input`].
     sig: String,
@@ -683,6 +702,7 @@ struct Signed<'a> {
     seq: u64,
     nickname: &'a str,
     nick_color: u32,
+    role: &'a str,
     kind: &'a WireKind,
 }
 
@@ -693,7 +713,7 @@ struct Signed<'a> {
 /// so a message captured in one room cannot be replayed into another.
 fn signing_input(m: &Signed<'_>) -> Vec<u8> {
     let mut out = Vec::with_capacity(160);
-    out.extend_from_slice(b"p2p-chat/msg/v3");
+    out.extend_from_slice(b"p2p-chat/msg/v4");
     push_field(&mut out, m.topic.as_bytes());
     out.push(m.v);
     push_field(&mut out, m.from.as_bytes());
@@ -702,6 +722,7 @@ fn signing_input(m: &Signed<'_>) -> Vec<u8> {
     out.extend_from_slice(&m.seq.to_le_bytes());
     push_field(&mut out, m.nickname.as_bytes());
     out.extend_from_slice(&m.nick_color.to_le_bytes());
+    push_field(&mut out, m.role.as_bytes());
     match m.kind {
         WireKind::Announce => out.push(0),
         WireKind::Chat { text, mid } => {
@@ -813,6 +834,9 @@ fn encode_message_at(
 ) -> Result<Vec<u8>> {
     let from = secret_key.public().to_string();
     let nickname = sanitize_line(&profile.nickname, MAX_NICKNAME_CHARS);
+    // A role this build does not know is not sent at all, so what goes out
+    // is always a tag every other client can draw.
+    let role = admin::canonical_role(&profile.role);
     let sig = secret_key.sign(&signing_input(&Signed {
         topic,
         v: PROTOCOL_VERSION,
@@ -822,6 +846,7 @@ fn encode_message_at(
         seq,
         nickname: &nickname,
         nick_color: profile.nick_color,
+        role: &role,
         kind: &kind,
     }));
     let envelope = Envelope {
@@ -832,6 +857,7 @@ fn encode_message_at(
         seq,
         nickname,
         nick_color: profile.nick_color,
+        role,
         kind,
         sig: BASE32_NOPAD.encode(&sig.to_bytes()),
     };
@@ -868,6 +894,9 @@ struct Verified {
     author: PublicKey,
     nickname: String,
     nick_color: u32,
+    /// Already held to [`admin::ROLES`]: a tag this build does not know
+    /// arrives here as no role at all.
+    role: String,
     session: u64,
     seq: u64,
     kind: WireKind,
@@ -891,7 +920,9 @@ fn verify_message(topic: &TopicId, raw: &[u8]) -> Result<Verified, Reject> {
     }
     // Size checks before any crypto: cheap, and they bound the work a peer
     // can make us do.
-    if envelope.nickname.chars().count() > MAX_NICKNAME_CHARS {
+    if envelope.nickname.chars().count() > MAX_NICKNAME_CHARS
+        || envelope.role.chars().count() > admin::MAX_ROLE_CHARS
+    {
         return Err(Reject::Invalid);
     }
     match &envelope.kind {
@@ -929,6 +960,7 @@ fn verify_message(topic: &TopicId, raw: &[u8]) -> Result<Verified, Reject> {
                 seq: envelope.seq,
                 nickname: &envelope.nickname,
                 nick_color: envelope.nick_color,
+                role: &envelope.role,
                 kind: &envelope.kind,
             }),
             &signature,
@@ -968,6 +1000,9 @@ fn verify_message(topic: &TopicId, raw: &[u8]) -> Result<Verified, Reject> {
         author,
         nickname: sanitize_line(&envelope.nickname, MAX_NICKNAME_CHARS),
         nick_color: envelope.nick_color,
+        // The signature covers the tag as it was claimed; what this build
+        // does not recognise is simply not drawn.
+        role: admin::canonical_role(&envelope.role),
         session: envelope.session,
         seq: envelope.seq,
         kind,
@@ -995,6 +1030,9 @@ fn admin_action_is_sane(action: &AdminAction) -> bool {
             nickname.chars().count() <= MAX_NICKNAME_CHARS
         }
         AdminAction::SetNickColor { .. } => true,
+        // An order may only name a role this build has, so an invented tag
+        // is thrown away with the message rather than quietly ignored.
+        AdminAction::SetRole { role, .. } => admin::is_role_tag(role),
         AdminAction::Timeout { reason, .. }
         | AdminAction::ClearTimeout { reason, .. }
         | AdminAction::RevokeAdmin { reason, .. } => {
@@ -3354,7 +3392,10 @@ async fn handle_gossip(
                             author_id: verified.author.to_string(),
                             mid,
                             text,
-                            visual: PeerVisual { nick_color: verified.nick_color },
+                            visual: PeerVisual {
+                                nick_color: verified.nick_color,
+                                role: verified.role.clone(),
+                            },
                         },
                     );
                 }
