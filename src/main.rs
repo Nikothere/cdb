@@ -6,6 +6,7 @@ mod ipc;
 mod markdown;
 mod mentions;
 mod net;
+mod update;
 #[cfg(test)]
 mod netcheck;
 mod winfocus;
@@ -13,6 +14,7 @@ mod winfocus;
 slint::include_modules!();
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -29,6 +31,18 @@ const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(3);
 const RATE_LIMIT_MAX_MESSAGES: usize = 4;
 const RATE_LIMIT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HISTORY: usize = 1000;
+
+/// How long after startup the updater asks GitHub whether there is a newer
+/// build: late enough not to compete with the window coming up and the
+/// network connecting, and soon enough to be the answer to "why is everyone
+/// else on a protocol version I cannot speak".
+const STARTUP_UPDATE_CHECK_DELAY: Duration = Duration::from_secs(5);
+
+/// How often it asks again after that. This app is an overlay that stays open
+/// for days, so the launch is not the only moment a release can appear - but
+/// GitHub counts requests from clients nobody has signed in for, and one a
+/// quarter-day is nothing against that allowance.
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// How long to wait, at exit, for the network task to say goodbye to the
 /// room before the process goes away.
@@ -243,6 +257,21 @@ struct AppState {
     /// there is a certificate to watch.
     admin_expiry_timer: slint::Timer,
 
+    /// Drives the standing check for a newer build, while the switch in
+    /// Settings says to (see `arm_update_checks`).
+    update_check_timer: slint::Timer,
+    /// The newer build the last check found, if there is one: what the
+    /// Install button fetches, and where to point somebody whose copy cannot
+    /// replace itself. Dropped once it is installed.
+    pending_update: Option<update::Update>,
+    /// Where the build that was just installed is, once one has been. The
+    /// restart runs this file, and its presence is what puts the "restart to
+    /// run it" line in Settings.
+    installed_update: Option<PathBuf>,
+    /// Whether the user asked to restart into it. Read back by `main` after
+    /// the window has gone and the room has been said goodbye to.
+    restart_requested: bool,
+
     /// Coalesces the "scroll to the newest message" request: one timer
     /// restarted per message instead of one timer created per message.
     scroll_timer: slint::Timer,
@@ -303,6 +332,9 @@ impl AppState {
             revoked_admins: self.revoked_admins.clone(),
             // This build has no built-in room to leave behind.
             dropped_legacy_global: true,
+            auto_update_check: self.ui.get_auto_update_check(),
+            auto_update_install: self.ui.get_auto_update_install(),
+            update_prerelease: self.ui.get_update_prerelease(),
             hotkey_bind: self.ui.get_hotkey_bind().to_string(),
         }
         .save();
@@ -1237,6 +1269,214 @@ impl AppState {
         self.refresh_admin_rights();
     }
 
+    /// The updater's one line in Settings, and nothing else: progress, which
+    /// is written over several times a second while a download runs and is
+    /// worth nobody's attention afterwards.
+    fn update_progress(&self, text: &str) {
+        self.ui.set_update_status(text.into());
+    }
+
+    /// Something the user should see even if they never open Settings: it
+    /// goes in that line, in the chat, and in the Logs tab.
+    fn update_note(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.update_progress(&text);
+        self.push_system(text);
+    }
+
+    /// The same, for what did not work. In red, since the answer is usually
+    /// "install it yourself, then".
+    fn update_warn(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.update_progress(&text);
+        self.push_alert(text);
+    }
+
+    /// Starts - or stops - the standing check for a newer build, following
+    /// the switch in Settings.
+    ///
+    /// The timer is held in the state rather than leaked, so turning the
+    /// switch off really is the end of it: a client that has been told not
+    /// to look does not look.
+    fn arm_update_checks(&mut self) {
+        if !self.ui.get_auto_update_check() {
+            self.update_check_timer.stop();
+            return;
+        }
+        self.update_check_timer.start(slint::TimerMode::Repeated, UPDATE_CHECK_INTERVAL, || {
+            let state = APP.with(|cell| cell.borrow().clone());
+            if let Some(state) = state {
+                state.borrow_mut().start_update_check(false);
+            }
+        });
+    }
+
+    /// Asks GitHub whether there is a newer build.
+    ///
+    /// `manual` is the difference between the user pressing "Check now" and
+    /// the check that runs at startup: a quiet failure (no network yet, say)
+    /// is worth a line in the chat only when somebody actually asked.
+    fn start_update_check(&mut self, manual: bool) {
+        if self.ui.get_update_busy() {
+            return;
+        }
+        // A build already staged is the end of the story until it is run:
+        // checking again would only offer to download what is sitting on
+        // disk, and installing over it twice is not better than once.
+        if self.ui.get_update_ready() {
+            return;
+        }
+        self.ui.set_update_busy(true);
+        self.update_progress("Asking GitHub for the newest build...");
+        let prerelease = self.ui.get_update_prerelease();
+        let auto_install = self.ui.get_auto_update_install();
+
+        in_background(
+            move || update::check(prerelease),
+            move |state, found| {
+                state.ui.set_update_busy(false);
+                match found {
+                    Ok(None) => {
+                        let text = format!(
+                            "Up to date: version {} is the newest there is.",
+                            update::CURRENT_VERSION
+                        );
+                        if manual {
+                            state.update_note(text);
+                        } else {
+                            state.update_progress(&text);
+                            state.log(LogKind::Info, &text);
+                        }
+                    }
+                    Ok(Some(found)) => {
+                        state.ui.set_update_available(true);
+                        state.ui.set_update_version(format!("version {}", found.version).into());
+                        state.update_note(format!("Update: {}.", found.summary()));
+                        // The chat gets the short version; the line in
+                        // Settings has room for what the release says it is.
+                        state.update_progress(&found.details());
+                        state.pending_update = Some(found);
+                        // The whole point of the "install without asking"
+                        // switch: the check runs into the download, and the
+                        // user is told what happened rather than asked.
+                        if auto_install {
+                            state.start_update_download();
+                        }
+                    }
+                    Err(err) => {
+                        let text = format!("Could not check for updates: {err:#}");
+                        if manual {
+                            state.update_warn(text);
+                        } else {
+                            state.update_progress(&text);
+                            state.log(LogKind::Warn, &text);
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    /// Fetches the build the last check found, checks the root's signature
+    /// on it, and puts it in place of this one.
+    fn start_update_download(&mut self) {
+        if self.ui.get_update_busy() {
+            return;
+        }
+        let Some(found) = self.pending_update.clone() else {
+            self.update_warn("There is nothing to install - check for updates first.");
+            return;
+        };
+        // Asked before the download rather than after it: a copy running
+        // from somewhere read-only can never swap itself out, and finding
+        // that out thirty megabytes later is a waste of somebody's
+        // connection.
+        if let Err(err) = update::can_replace_self() {
+            self.update_warn(format!("{err:#} The release is at {}", found.page_url));
+            return;
+        }
+
+        self.ui.set_update_busy(true);
+        self.update_note(format!(
+            "Fetching version {} ({})...",
+            found.version, found.asset_name
+        ));
+
+        let version = found.version.to_string();
+        in_background(
+            move || {
+                // Progress is posted to the UI thread, so it is thinned out
+                // here: a 30 MB download would otherwise wake the event loop
+                // five hundred times to redraw one line of text.
+                let mut next_report = 0u64;
+                let label = found.version.to_string();
+                let binary = update::fetch(&found, move |done, total| {
+                    if done < next_report {
+                        return;
+                    }
+                    next_report = done + 1024 * 1024;
+                    let text = if total > 0 {
+                        format!(
+                            "Fetching version {label}: {}% ({} of {})",
+                            done * 100 / total,
+                            human_bytes(done),
+                            human_bytes(total)
+                        )
+                    } else {
+                        format!("Fetching version {label}: {} so far", human_bytes(done))
+                    };
+                    post_update_progress(text);
+                })?;
+                update::install(&binary)
+            },
+            move |state, installed| match installed {
+                Ok(path) => {
+                    state.pending_update = None;
+                    state.installed_update = Some(path);
+                    state.ui.set_update_busy(false);
+                    state.ui.set_update_available(false);
+                    state.ui.set_update_ready(true);
+                    state.ui.set_update_version(format!("Version {version}").into());
+                    state.update_note(format!(
+                        "Version {version} is in place - restart to run it."
+                    ));
+                }
+                Err(err) => {
+                    state.ui.set_update_busy(false);
+                    state.update_warn(format!("Update failed: {err:#}"));
+                }
+            },
+        );
+    }
+
+    /// Restarts into the build that was just installed: closes the window,
+    /// which is what tells the room we are going, and leaves the new copy to
+    /// `main` once this process has finished going.
+    ///
+    /// Started there rather than here on purpose. Both copies run from the
+    /// same identity key, and two nodes answering for one Peer ID - even for
+    /// the two seconds it takes to say goodbye - is not something to put in
+    /// front of the other clients.
+    fn restart_into_update(&mut self) {
+        if self.installed_update.is_none() {
+            return;
+        }
+        self.restart_requested = true;
+        self.save_config();
+        let _ = self.ui.hide();
+    }
+
+    /// Puts the release's page on the clipboard, for the copies that cannot
+    /// replace themselves and have to be replaced by hand.
+    fn copy_release_link(&mut self) {
+        let link = match &self.pending_update {
+            Some(found) if !found.page_url.is_empty() => found.page_url.clone(),
+            _ => format!("https://github.com/{}/releases/latest", update::REPO),
+        };
+        color::copy_to_clipboard(&link);
+        self.update_progress(&format!("Copied: {link}"));
+    }
+
     /// Takes one message out of the chat, wherever it is in the history.
     /// Says whether there was one to take out: a client that never received
     /// the line has nothing to delete and nothing to report.
@@ -1570,6 +1810,132 @@ fn current_time() -> String {
 
 /// Drains whatever `NetEvent`s piled up since the last wake-up. Always runs
 /// on the UI thread (scheduled via `slint::invoke_from_event_loop`).
+/// Runs `work` on a thread of its own and hands what it produced back to
+/// `then` on the UI thread, where the app state lives.
+///
+/// Everything the updater does is a blocking network call or a write of tens
+/// of megabytes, and none of it may happen on the thread that is drawing the
+/// window. This is the whole of the arrangement: no channel, no polling -
+/// the answer arrives as a closure that already has the state in its hands.
+fn in_background<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    then: impl FnOnce(&mut AppState, T) + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let outcome = work();
+        let _ = slint::invoke_from_event_loop(move || {
+            // Cloned out of the thread-local before the state is borrowed:
+            // `then` may well start the next step, which borrows it again.
+            let state = APP.with(|cell| cell.borrow().clone());
+            if let Some(state) = state {
+                then(&mut state.borrow_mut(), outcome);
+            }
+        });
+    });
+}
+
+/// Writes one line of download progress from a background thread. Dropped
+/// silently if the window has gone in the meantime.
+fn post_update_progress(text: String) {
+    let _ = slint::invoke_from_event_loop(move || {
+        let state = APP.with(|cell| cell.borrow().clone());
+        if let Some(state) = state {
+            state.borrow().update_progress(&text);
+        }
+    });
+}
+
+/// A byte count as a person reads it. Only ever used on a download, so it
+/// stops at megabytes.
+fn human_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} kB", bytes / 1024)
+    }
+}
+
+/// The publishing side of the updater, for the machine that makes releases:
+///
+/// ```text
+/// p2p-chat --sign-release <file> [version]     # writes <file>.sig
+/// p2p-chat --verify-release <file> [version]   # the check a client makes
+/// p2p-chat --check-update [--prerelease]       # what the app asks at startup
+/// p2p-chat --version
+/// ```
+///
+/// Signing needs the root key, so only the root build can do it (see
+/// `make-release.sh`, which calls it). The exit code is returned when one of
+/// these was asked for; `None` means this is an ordinary run and the window
+/// should come up.
+fn release_cli() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+
+    if args.iter().any(|arg| arg == "--version") {
+        println!("p2p-chat {} ({})", update::CURRENT_VERSION, update::TARGET);
+        return Some(0);
+    }
+
+    // `--check-update [--prerelease]`: the check the app runs at startup,
+    // from a terminal, which is the only way to see why it said what it said
+    // without an administrator's Logs tab.
+    if args.iter().any(|arg| arg == "--check-update") {
+        let prerelease = args.iter().any(|arg| arg == "--prerelease");
+        return Some(match update::check(prerelease) {
+            Ok(None) => {
+                println!("up to date: {} is the newest there is", update::CURRENT_VERSION);
+                0
+            }
+            Ok(Some(found)) => {
+                println!("{}", found.details());
+                println!("  tag:       {}", found.tag);
+                println!("  asset:     {} ({} bytes)", found.asset_name, found.asset_size);
+                match &found.signature_url {
+                    Some(url) => println!("  signature: {url}"),
+                    None => println!("  signature: none - this release cannot be installed by the updater"),
+                }
+                0
+            }
+            Err(err) => {
+                eprintln!("{err:#}");
+                1
+            }
+        });
+    }
+
+    let at = args
+        .iter()
+        .position(|arg| arg == "--sign-release" || arg == "--verify-release")?;
+    let signing = args[at] == "--sign-release";
+    let Some(file) = args.get(at + 1) else {
+        eprintln!("{}: needs a file to work on", args[at]);
+        return Some(2);
+    };
+    // The version the signature is made out to, which is what stops one
+    // being moved onto a different release. Defaults to this build's own,
+    // since the binary being signed is normally the one that was just built
+    // from this source tree.
+    let version = args.get(at + 2).cloned().unwrap_or_else(|| update::CURRENT_VERSION.to_string());
+    let path = std::path::Path::new(file);
+
+    let outcome = if signing {
+        update::sign_release_file(path, &version).map(|sig| format!("signed: {}", sig.display()))
+    } else {
+        update::verify_release_file(path, &version)
+            .map(|()| format!("ok: {} is signed by the root as {version}", path.display()))
+    };
+    match outcome {
+        Ok(note) => {
+            println!("{note}");
+            Some(0)
+        }
+        Err(err) => {
+            eprintln!("{err:#}");
+            Some(1)
+        }
+    }
+}
+
 fn drain_network_events() {
     WAKE_QUEUED.store(false, Ordering::SeqCst);
     APP.with(|cell| {
@@ -1662,6 +2028,12 @@ fn raise_from_any_thread(
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // Signing and checking a release: no window, just an answer and an exit
+    // code (see `release_cli`).
+    if let Some(code) = release_cli() {
+        std::process::exit(code);
+    }
+
     // `p2p-chat --focus` is the hook for compositor-level shortcuts (the only
     // way to get a global hotkey on Wayland): hand the request to the running
     // instance, or fall through and start the app if there isn't one.
@@ -1672,6 +2044,11 @@ fn main() -> Result<(), slint::PlatformError> {
     // Pull every Settings-tab field back from disk before anything (the
     // window, the initial profile, the network identity) reads it.
     let cfg = config::Config::load();
+
+    // Whether this copy was started by the one it replaced. The old build
+    // may still be shutting down behind us, hence the leftovers.
+    let just_updated = std::env::args().any(|a| a == "--updated");
+    update::clear_leftovers();
 
     if cfg.x11_overlay_mode {
         use_x11_backend();
@@ -1693,6 +2070,11 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_dark_theme(cfg.dark_theme);
     ui.set_peer_seed(cfg.peer_seed.clone().into());
     ui.set_hotkey_bind(cfg.hotkey_bind.clone().into());
+    // The updater's corner of the Settings tab (see src/update.rs).
+    ui.set_app_version(update::CURRENT_VERSION.into());
+    ui.set_auto_update_check(cfg.auto_update_check);
+    ui.set_auto_update_install(cfg.auto_update_install);
+    ui.set_update_prerelease(cfg.update_prerelease);
     // The ceiling the counter beside the message box counts up to, so the
     // limit lives in one place (net::MAX_MESSAGE_CHARS) rather than in both
     // the Rust check and the .slint file.
@@ -1886,6 +2268,10 @@ fn main() -> Result<(), slint::PlatformError> {
         own_id,
         admin_cert,
         revoked_admins,
+        update_check_timer: slint::Timer::default(),
+        pending_update: None,
+        installed_update: None,
+        restart_requested: false,
         admin_expiry_timer: slint::Timer::default(),
         scroll_timer: slint::Timer::default(),
         binds,
@@ -1911,6 +2297,28 @@ fn main() -> Result<(), slint::PlatformError> {
     state.borrow_mut().restore_timeouts();
     state.borrow_mut().restore_admin_state();
     state.borrow_mut().apply_bind();
+
+    // Said once, by the copy the previous one started in its place.
+    if just_updated {
+        state
+            .borrow_mut()
+            .push_system(format!("Updated: now running version {}.", update::CURRENT_VERSION));
+    }
+
+    // The check at startup, a few seconds in: the window is up by then and
+    // the network is coming up, and nothing about this is urgent enough to
+    // compete with either. One check per launch, since GitHub counts
+    // requests nobody has signed in for.
+    if cfg.auto_update_check {
+        slint::Timer::single_shot(STARTUP_UPDATE_CHECK_DELAY, || {
+            let state = APP.with(|cell| cell.borrow().clone());
+            if let Some(state) = state {
+                state.borrow_mut().start_update_check(false);
+            }
+        });
+    }
+    // ...and again every few hours, for the copies that stay open for days.
+    state.borrow_mut().arm_update_checks();
 
     // A bind that could not be registered is worth saying out loud: the
     // Settings tab shows why, but the user is looking at the chat.
@@ -2286,6 +2694,52 @@ fn main() -> Result<(), slint::PlatformError> {
         let state = state.clone();
         ui.on_hotkey_cleared(move || state.borrow_mut().clear_bind());
     }
+    // --- the updater (see src/update.rs) ---
+    {
+        let state = state.clone();
+        ui.on_check_update(move || state.borrow_mut().start_update_check(true));
+    }
+    {
+        let state = state.clone();
+        ui.on_install_update(move || state.borrow_mut().start_update_download());
+    }
+    {
+        let state = state.clone();
+        ui.on_restart_now(move || state.borrow_mut().restart_into_update());
+    }
+    {
+        let state = state.clone();
+        ui.on_copy_release_link(move || state.borrow_mut().copy_release_link());
+    }
+    {
+        let state = state.clone();
+        ui.on_auto_update_check_toggled(move |v| {
+            let mut state = state.borrow_mut();
+            state.ui.set_auto_update_check(v);
+            state.save_config();
+            // Takes effect now, not at the next launch: the switch stops the
+            // standing check as well as the one at startup.
+            state.arm_update_checks();
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_auto_update_install_toggled(move |v| {
+            let state = state.borrow();
+            state.ui.set_auto_update_install(v);
+            state.save_config();
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_update_prerelease_toggled(move |v| {
+            // Nothing is re-checked here: the switch says what the next
+            // check should offer, and the next check is a button away.
+            let state = state.borrow();
+            state.ui.set_update_prerelease(v);
+            state.save_config();
+        });
+    }
     {
         let ui_weak = ui.as_weak();
         ui.on_close_window(move || {
@@ -2314,6 +2768,23 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     let _ = net_done.recv_timeout(SHUTDOWN_GRACE);
+
+    // And, if an update is waiting to be run, start it now: the room has
+    // been left, the identity key is nobody's any more, and the focus socket
+    // is free for the new copy to claim (see `ipc::start_focus_listener`).
+    let relaunch = APP.with(|cell| {
+        cell.borrow().as_ref().and_then(|state| {
+            let state = state.borrow();
+            if state.restart_requested { state.installed_update.clone() } else { None }
+        })
+    });
+    if let Some(path) = relaunch {
+        // Nothing is left to say it to: the window has gone, so the one
+        // place a failure here can be reported is the terminal.
+        if let Err(err) = update::relaunch(&path) {
+            eprintln!("{err:#}");
+        }
+    }
 
     result
 }

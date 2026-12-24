@@ -1,6 +1,6 @@
 [package]
 name = "p2p-chat"
-version = "0.1.0"
+version = "1.6.0"
 edition = "2024"
 build = "build.rs"
 
@@ -39,6 +39,17 @@ sha2 = { version = "0.10", optional = true }
 
 # Key grab for Windows and X11 sessions (see src/keybind/grab.rs)
 global-hotkey = "0.11"
+
+# Asking GitHub whether there is a newer build, and fetching it (see
+# src/update.rs). Blocking rather than async on purpose: the check runs on a
+# thread of its own and has nothing to do with the network task's runtime.
+# rustls only - the same TLS stack iroh's relay client already uses, so this
+# adds no second one.
+reqwest = { version = "0.12", default-features = false, features = [
+    "blocking",
+    "json",
+    "rustls-tls",
+] }
 
 [target.'cfg(windows)'.dependencies]
 # Foreground-window handling, which is what actually brings the window up

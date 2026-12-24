@@ -445,6 +445,52 @@ pub fn sign_as_root(topic: &TopicId, ts: u64, action: &AdminAction) -> Option<St
     Some(BASE32_NOPAD.encode(&root.sign(&order_bytes(topic, ts, action)).to_bytes()))
 }
 
+/// What a release signature covers, before the file itself: a label that
+/// belongs to nothing else the root key signs.
+///
+/// Without it, a signature made over a certificate or an order would be a
+/// signature over *some* bytes, and bytes are all a downloaded file is.
+/// With it, the two can never be read as each other - the root key signs
+/// releases and orders in separate, labelled worlds.
+const RELEASE_DOMAIN: &[u8] = b"cdb-release-v1";
+
+/// Everything a release signature covers: the label, the version the build
+/// is published as, and every byte of the file.
+///
+/// The version is in there so a signature cannot be lifted off one release
+/// and put on an older binary - which would otherwise be a way to push
+/// everybody back onto a build whose bugs are known.
+fn release_bytes(version: &str, binary: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(binary.len() + version.len() + 32);
+    push_field(&mut out, RELEASE_DOMAIN);
+    push_field(&mut out, version.as_bytes());
+    push_field(&mut out, binary);
+    out
+}
+
+/// Signs a release binary as the root. `None` in a build without the key,
+/// which is every build but one.
+///
+/// This is what `--sign-release` uses (see `src/update.rs`), and what makes
+/// an automatic update possible at all: a client will replace itself with a
+/// file the root signed, and with nothing else.
+pub fn sign_release(version: &str, binary: &[u8]) -> Option<String> {
+    let root = root_secret_key()?;
+    Some(BASE32_NOPAD.encode(&root.sign(&release_bytes(version, binary)).to_bytes()))
+}
+
+/// Whether the root really signed this file, as the build it claims to be.
+///
+/// Checked against the public key compiled into this binary, so the answer
+/// does not depend on anything that came down the wire with the file -
+/// including which account uploaded it.
+pub fn verify_release(version: &str, binary: &[u8], sig: &str) -> bool {
+    let Some(root) = root_public_key() else {
+        return false;
+    };
+    verify_with(root, &release_bytes(version, binary), sig)
+}
+
 /// Signs an order as an appointed administrator, with the node key their
 /// certificate names.
 pub fn sign_as_delegate(
@@ -722,5 +768,28 @@ mod tests {
         let a = AdminAction::ClearTimeout { target: "ab".into(), reason: "c".into() };
         let b = AdminAction::ClearTimeout { target: "a".into(), reason: "bc".into() };
         assert_ne!(action_bytes(&a), action_bytes(&b));
+    }
+
+    #[test]
+    fn a_release_the_root_signed_verifies() {
+        let binary = b"an .exe, as far as anyone checking it is concerned";
+        let Some(sig) = sign_release("0.2.0", binary) else {
+            assert!(!is_root());
+            return;
+        };
+        assert!(verify_release("0.2.0", binary, &sig));
+        assert!(!verify_release("0.2.0", b"a different build entirely", &sig));
+        // The signature says which version it was made for, so it cannot be
+        // moved onto an older release to push everybody back onto it.
+        assert!(!verify_release("0.1.0", binary, &sig));
+        assert!(!verify_release("0.2.0", binary, ""));
+    }
+
+    #[test]
+    fn an_order_signature_is_not_a_release_signature() {
+        // The two live in separate labelled worlds (see RELEASE_DOMAIN), so
+        // neither can be read as the other however the bytes are arranged.
+        let Some(sig) = sign_as_root(&topic(), NOW, &action()) else { return };
+        assert!(!verify_release("0.1.0", &order_bytes(&topic(), NOW, &action()), &sig));
     }
 }
