@@ -36,6 +36,50 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 const SYSTEM_COLOR: u32 = 0xA0AAC6;
 
+/// Which tab the Logs one is, counting from the Chat tab at zero (see the
+/// tab bar in ui/app.slint). Only an administrator has it.
+const LOGS_TAB: i32 = 3;
+
+/// How many log entries the Logs tab keeps. Everything in it is already on
+/// this client's screen or has just left it, so the list is a short memory
+/// rather than a record: the oldest go as new ones arrive.
+const MAX_LOG_ENTRIES: usize = 400;
+
+/// What kind of event a log entry is: the tag on its row, and the colour
+/// that tag is drawn in. The list is read by scanning down that column, so
+/// there are deliberately few of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogKind {
+    /// Something the app did or was told, worth no action.
+    Info,
+    /// Something that did not happen, or did not go as asked.
+    Warn,
+    /// The network: coming up, going down, reconnecting.
+    Net,
+    /// An administrative order, given or carried out.
+    Admin,
+}
+
+impl LogKind {
+    fn tag(self) -> &'static str {
+        match self {
+            LogKind::Info => "INFO",
+            LogKind::Warn => "WARN",
+            LogKind::Net => "NET",
+            LogKind::Admin => "ADMIN",
+        }
+    }
+
+    fn color(self) -> u32 {
+        match self {
+            LogKind::Info => 0xA0AAC6,
+            LogKind::Warn => ALERT_COLOR,
+            LogKind::Net => 0x5A96F0,
+            LogKind::Admin => 0x9C27B0,
+        }
+    }
+}
+
 /// The red a blocking system notice is written in - the "you are not in a
 /// group" line, above all. Markup carries a fixed colour rather than a
 /// palette role, so this one has to read on a light and a dark background
@@ -122,6 +166,15 @@ struct AppState {
     /// The starred subset of `groups_model`, which is what the chat-tab strip
     /// under the main tabs is drawn from.
     bookmarks_model: Rc<VecModel<GroupRow>>,
+    /// What the Logs tab shows, newest first - which is why entries go in at
+    /// the front and the oldest fall off the back. Kept in memory only: it
+    /// is a window on what this run has done, not a file anybody has to
+    /// clean up.
+    logs_model: Rc<VecModel<LogRow>>,
+    /// The number the next log entry gets. Monotonic, so "forward this one"
+    /// still names the same entry after the list has been trimmed, and never
+    /// reused within a run.
+    next_log_id: i32,
 
     groups: Vec<String>,
     /// Groups starred for the chat-tab strip, in the order they were starred.
@@ -256,13 +309,93 @@ impl AppState {
     }
 
     fn push_system(&mut self, text: impl Into<String>) {
-        self.push_row("System", SYSTEM_COLOR, "", &text.into(), true, "", "");
+        let text = text.into();
+        self.log(LogKind::Info, &text);
+        self.push_row("System", SYSTEM_COLOR, "", &text, true, "", "");
     }
 
     /// A system line the user is meant to act on, in red: it says why
     /// something they tried did not happen.
     fn push_alert(&mut self, text: impl Into<String>) {
-        self.push_row("System", ALERT_COLOR, "", &text.into(), true, "", "");
+        let text = text.into();
+        self.log(LogKind::Warn, &text);
+        self.push_row("System", ALERT_COLOR, "", &text, true, "", "");
+    }
+
+    /// Writes one line into the Logs tab.
+    ///
+    /// Every system notice goes through here on its way to the chat, so the
+    /// tab holds what the chat said even after a `!/clear` - and so does
+    /// everything that never reached the chat at all (the network coming and
+    /// going, orders given).
+    fn log(&mut self, kind: LogKind, text: &str) {
+        let text = net::sanitize_line(text, net::MAX_MESSAGE_CHARS);
+        if text.is_empty() {
+            return;
+        }
+        let row = LogRow {
+            id: self.next_log_id,
+            time: current_time().into(),
+            kind: kind.tag().into(),
+            kind_color: u32_to_color(kind.color()),
+            body: markdown::code_line(&text),
+            text: text.into(),
+            sent: false,
+        };
+        self.next_log_id = self.next_log_id.wrapping_add(1);
+        // Newest first: the tab is read from the top, and nothing has to be
+        // scrolled to see what just happened.
+        self.logs_model.insert(0, row);
+        while self.logs_model.row_count() > MAX_LOG_ENTRIES {
+            self.logs_model.remove(self.logs_model.row_count() - 1);
+        }
+    }
+
+    /// Puts one log entry in front of the whole group, as an ordinary chat
+    /// message wrapped in the log markers (see `markdown::encode_log`): it
+    /// arrives on everyone's screen in the code font, behind a green tick.
+    ///
+    /// The entry is named by its number rather than by its row, since the
+    /// list is trimmed from the back while the user is looking at it.
+    fn forward_log(&mut self, id: i32) {
+        let Some(row) = self.log_row(id) else { return };
+        // Held to the length a person may type, time and tag included: a
+        // line over it is one this client would refuse to draw even though
+        // everyone else accepted it.
+        let entry = net::sanitize_line(
+            &format!("{} {} {}", row.time, row.kind, row.text),
+            net::MAX_MESSAGE_CHARS,
+        );
+        let line = markdown::encode_log(&entry);
+        if !self.send_line(line) {
+            return;
+        }
+        // Looked up again rather than kept from above: a refusal would have
+        // written a line of its own into the list, and moved every row in
+        // it along by one.
+        let Some((index, mut row)) = self
+            .logs_model
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.id == id)
+        else {
+            return;
+        };
+        // The tick on the row is the one the chat line carries: this entry
+        // is in front of the group now.
+        row.sent = true;
+        self.logs_model.set_row_data(index, row);
+    }
+
+    /// The log entry numbered `id`, if it is still in the list.
+    fn log_row(&self, id: i32) -> Option<LogRow> {
+        self.logs_model.iter().find(|row| row.id == id)
+    }
+
+    /// Empties the Logs tab. The chat keeps whatever of it was said there:
+    /// this is the list, not the conversation.
+    fn clear_logs(&mut self) {
+        self.logs_model.set_vec(Vec::new());
     }
 
     /// Records which group the user is in (`None` for none at all) and tells
@@ -407,7 +540,10 @@ impl AppState {
             author: author.into(),
             author_id: author_id.into(),
             mid: mid.into(),
-            text: body_text.into(),
+            // A forwarded log entry is kept here without its markers: what
+            // "Copy" puts on the clipboard, and what a reply quotes, is the
+            // entry as it is read, not the wrapper it travelled in.
+            text: markdown::split_log(body_text).unwrap_or(body_text).into(),
             quote: quote.unwrap_or_default().into(),
             mentions_me: line.mentions_me,
             marked: mark.is_some(),
@@ -630,7 +766,15 @@ impl AppState {
                 }
                 NetEvent::StatusChanged { online, status_text } => {
                     self.ui.set_online(online);
-                    self.ui.set_status_text(status_text.into());
+                    self.ui.set_status_text(status_text.clone().into());
+                    // Not said in the chat - the strip at the top already
+                    // shows it - but worth having in the list with a time
+                    // against it, which is what makes a drop-out readable
+                    // after the fact.
+                    self.log(
+                        LogKind::Net,
+                        &format!("{} - {status_text}", if online { "online" } else { "offline" }),
+                    );
                 }
                 NetEvent::PeersUpdated { peers } => {
                     self.set_peers(peers);
@@ -705,6 +849,12 @@ impl AppState {
         let is_admin = self.is_admin();
         self.ui.set_is_admin(is_admin);
         self.ui.set_is_root(admin::is_root());
+        // The Logs tab goes with the panel. Somebody looking at it when
+        // their appointment ends would otherwise be left on a tab that is
+        // no longer drawn, with nothing on screen at all.
+        if !is_admin && self.ui.get_active_tab() == LOGS_TAB {
+            self.ui.set_active_tab(0);
+        }
 
         let Some(cert) = self.admin_cert.clone() else {
             self.admin_expiry_timer.stop();
@@ -726,6 +876,9 @@ impl AppState {
             move || {
                 if now_millis() as u64 >= expires {
                     ui.set_is_admin(admin::is_root());
+                    if !admin::is_root() && ui.get_active_tab() == LOGS_TAB {
+                        ui.set_active_tab(0);
+                    }
                 }
             },
         );
@@ -751,6 +904,8 @@ impl AppState {
             self.push_alert("You are not in a group - the order was not given.");
             return;
         }
+        let who = action.target().map(net::short_id).unwrap_or_default();
+        self.log(LogKind::Admin, &format!("given: {}", describe_action(&action, &who)));
         let _ = self.cmd_tx.send(NetCommand::AdminOrder {
             profile: self.profile(),
             action,
@@ -822,6 +977,10 @@ impl AppState {
         // "you" where the order names the reader, so a line about them is
         // not written in the third person.
         let who = if targets_me { "you" } else { target_label };
+        // Every order that was actually obeyed, with a time against it -
+        // including the ones that say nothing in the chat because nothing
+        // on this client changed.
+        self.log(LogKind::Admin, &format!("carried out: {}", describe_action(&action, who)));
         match action {
             AdminAction::DeleteMessage { mid } => {
                 if self.delete_message(&mid) {
@@ -1294,9 +1453,40 @@ impl AppState {
         // the sender is byte-for-byte the one everyone else receives.
         let text = net::sanitize_line(&text, net::MAX_TEXT_CHARS);
 
+        let sent = self.send_line(text);
+        // The box is emptied either way: a line refused by the flood limit
+        // is not one to leave half-sent in it. The two things that keep
+        // their text - no group, and an administrator's timeout - were
+        // refused further up, before anything was built.
+        self.clear_message_input();
+        if sent {
+            self.clear_reply();
+            self.leave_typing_mode();
+        }
+    }
+
+    /// Puts one finished line on the wire and in this client's own chat.
+    ///
+    /// Everything that sends a message goes through here - what the user
+    /// typed, and a log entry forwarded from the Logs tab - so both are
+    /// held to the same group, timeout and flood checks, and both appear
+    /// to the sender exactly as they will to everyone else. Says whether
+    /// the line went out.
+    fn send_line(&mut self, text: String) -> bool {
+        if self.room.is_none() {
+            self.push_alert(NO_GROUP_NOTICE);
+            return false;
+        }
+        if let Some(refusal) = self.admin_timeout_refusal() {
+            self.push_alert(refusal);
+            return false;
+        }
+        let text = net::sanitize_line(&text, net::MAX_TEXT_CHARS);
+        if text.is_empty() {
+            return false;
+        }
         if !self.register_send_and_check_rate_limit() {
-            self.clear_message_input();
-            return;
+            return false;
         }
 
         let author = self.effective_nickname();
@@ -1317,9 +1507,7 @@ impl AppState {
             text,
             mid,
         });
-        self.clear_message_input();
-        self.clear_reply();
-        self.leave_typing_mode();
+        true
     }
 
     /// Sending a message ends typing: the message box lets go of the
@@ -1330,6 +1518,41 @@ impl AppState {
         if let Some(focus) = &self.focus {
             focus.activate_previous();
         }
+    }
+}
+
+/// One administrative order in a few words, as the Logs tab lists it.
+///
+/// Shorter than the chat line for the same order, and written the same way
+/// whether the order was given here or heard from somebody else: the list is
+/// scanned, not read.
+fn describe_action(action: &AdminAction, who: &str) -> String {
+    match action {
+        AdminAction::DeleteMessage { mid } => format!("delete message {mid}"),
+        AdminAction::SetNickname { nickname, .. } => format!("rename {who} to '{nickname}'"),
+        AdminAction::SetNickColor { color, .. } => {
+            format!("recolour {who}'s nickname to #{color:06x}")
+        }
+        AdminAction::SetRole { role, .. } if role.is_empty() => {
+            format!("take {who}'s role away")
+        }
+        AdminAction::SetRole { role, .. } => format!("give {who} the role {role}"),
+        AdminAction::Timeout { seconds, reason, .. } => format!(
+            "time {who} out ({}){}",
+            admin::duration_label(*seconds),
+            if reason.is_empty() { String::new() } else { format!(", reason: {reason}") },
+        ),
+        AdminAction::ClearTimeout { .. } => format!("lift {who}'s timeout"),
+        AdminAction::GrantAdmin { cert } => format!(
+            "make {} an administrator ({})",
+            cert.name,
+            if cert.expires == admin::CERT_UNTIL_REVOKED {
+                "until revoked".to_string()
+            } else {
+                admin::duration_label((cert.expires.saturating_sub(cert.issued)) / 1000)
+            },
+        ),
+        AdminAction::RevokeAdmin { .. } => format!("remove {who} as administrator"),
     }
 }
 
@@ -1559,6 +1782,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let groups_model: Rc<VecModel<GroupRow>> = Rc::new(VecModel::default());
     let bookmarks_model: Rc<VecModel<GroupRow>> = Rc::new(VecModel::default());
     let mentions_model: Rc<VecModel<slint::SharedString>> = Rc::new(VecModel::default());
+    let logs_model: Rc<VecModel<LogRow>> = Rc::new(VecModel::default());
+    ui.set_logs(slint::ModelRc::from(logs_model.clone()));
     ui.set_messages(slint::ModelRc::from(messages.clone()));
     ui.set_peers(slint::ModelRc::from(peers_model.clone()));
     ui.set_groups(slint::ModelRc::from(groups_model.clone()));
@@ -1640,6 +1865,8 @@ fn main() -> Result<(), slint::PlatformError> {
         peers_model,
         groups_model,
         bookmarks_model,
+        logs_model,
+        next_log_id: 0,
         groups,
         bookmarks,
         author_marks,
@@ -1897,6 +2124,18 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_admin_dialog_cancelled(move || {
             state.borrow_mut().pending_admin = None;
         });
+    }
+    // --- Logs tab ---
+    {
+        let state = state.clone();
+        ui.on_send_log(move |id| state.borrow_mut().forward_log(id));
+    }
+    {
+        ui.on_copy_log(move |text| color::copy_to_clipboard(&text));
+    }
+    {
+        let state = state.clone();
+        ui.on_clear_logs(move || state.borrow_mut().clear_logs());
     }
     {
         let state = state.clone();

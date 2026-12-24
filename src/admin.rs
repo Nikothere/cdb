@@ -80,6 +80,7 @@ pub const ROLES: &[Role] = &[
     Role { tag: "OWNR", name: "Owner", color: 0x210567 },
     Role { tag: "CWNR", name: "Co-owner", color: 0x00C8F0 },
     Role { tag: "DEV", name: "Developer", color: 0x00D9FF },
+    Role { tag: "TECH", name: "Technician", color: 0x9C27B0 },
     Role { tag: "SPRV", name: "Supervisor", color: 0x4F378A },
     Role { tag: "GM", name: "Game master", color: 0x210567 },
     Role { tag: "MOD", name: "Moderator", color: 0x5C0B0B },

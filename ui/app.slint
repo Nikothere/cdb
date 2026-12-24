@@ -1,9 +1,10 @@
 import { Palette, ScrollView, LineEdit, Button } from "std-widgets.slint";
 import { Metrics, M3IconButton, M3SegmentedItem, AppPalette } from "theme.slint";
-import { MessageRow, PeerRow, GroupRow, RoleChoice } from "types.slint";
+import { MessageRow, PeerRow, GroupRow, LogRow, RoleChoice } from "types.slint";
 import { ChatTab } from "chat_tab.slint";
 import { GroupsTab } from "groups_tab.slint";
 import { SettingsTab } from "settings_tab.slint";
+import { LogsTab } from "logs_tab.slint";
 
 export { MessageRow, PeerRow, GroupRow }
 
@@ -81,6 +82,11 @@ export component AppWindow inherits Window {
     in-out property <string> admin-dialog-confirm-text: "Apply";
     in-out property <string> admin-dialog-input;
 
+    // What the Logs tab shows, newest first, filled in from Rust
+    // (AppState::log). Only an administrator has the tab at all, and
+    // nothing is kept here that is not already on this client's screen.
+    in-out property <[LogRow]> logs: [];
+
     in-out property <string> hotkey-bind: "Alt+C";
     in-out property <string> hotkey-status;
 
@@ -137,6 +143,11 @@ export component AppWindow inherits Window {
     callback admin-revoke(author-id: string, author: string);
     callback admin-dialog-confirmed(text: string);
     callback admin-dialog-cancelled();
+    // The Logs tab: forward one entry to the chat (by the number it
+    // carries), copy one, and empty the list.
+    callback send-log(id: int);
+    callback copy-log(text: string);
+    callback clear-logs();
     callback copy-peer-id();
     callback apply-seed();
     callback random-seed();
@@ -263,6 +274,12 @@ export component AppWindow inherits Window {
                 M3SegmentedItem { text: "Chat"; selected: root.active-tab == 0; clicked => { root.active-tab = 0; } }
                 M3SegmentedItem { text: "Groups"; selected: root.active-tab == 1; clicked => { root.active-tab = 1; } }
                 M3SegmentedItem { text: "Settings"; selected: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+                // The Logs tab is the Admin panel's other half, so it is
+                // there for everybody who has the panel - the root and the
+                // administrators it appointed - and for nobody else. Rust
+                // puts the user back on the Chat tab if an appointment runs
+                // out while they are looking at it.
+                if root.is-admin: M3SegmentedItem { text: "Logs"; selected: root.active-tab == 3; clicked => { root.active-tab = 3; } }
 
                 Rectangle { horizontal-stretch: 1; }
 
@@ -416,6 +433,16 @@ export component AppWindow inherits Window {
                 random-seed => { root.random-seed(); }
                 hotkey-captured(t, c, a, s, m) => { return root.hotkey-captured(t, c, a, s, m); }
                 hotkey-cleared => { root.hotkey-cleared(); }
+            }
+
+            if root.is-admin: LogsTab {
+                visible: root.active-tab == 3;
+                width: 100%;
+                height: 100%;
+                logs: root.logs;
+                send-log(id) => { root.send-log(id); }
+                copy-log(text) => { root.copy-log(text); }
+                clear-logs => { root.clear-logs(); }
             }
         }
     }

@@ -11,7 +11,7 @@ panel**:
 | Delete message | Takes that one line out of the chat for everybody in the group. |
 | Change nickname… | Renames the message's author. The new name is applied on their own client and announced from there, so everyone picks it up the ordinary way. |
 | Nickname colour | Re-colours that user's nickname, the same way. |
-| Role ▸ | Puts a coloured pill before that person's nickname — OWNR, CWNR, DEV, SPRV, GM, MOD, CM — or **No role** to take it off again. |
+| Role ▸ | Puts a coloured pill before that person's nickname — OWNR, CWNR, DEV, TECH, SPRV, GM, MOD, CM — or **No role** to take it off again. |
 | Timeout ▸ | 1 minute, 5 minutes, 30 minutes, 1 hour, 5 hours, 24 hours, or until lifted. Asks for a reason (optional) before it goes out. |
 | Remove timeout… | Lifts a timeout, also with an optional reason. |
 | **Make administrator ▸** | *Root only.* 1 day, 7 days, 30 days, or until revoked. |
@@ -41,6 +41,26 @@ the ordinary way and it survives a restart. Which also means, exactly as with
 a nickname, that somebody who patches their own build can announce a role
 they were never given. A role is worth no more than the nickname it sits
 next to — if it mattered, it would be a certificate.
+
+## The Logs tab
+
+Every administrator — the root and the people it appointed — gets a fourth
+tab, next to Chat, Groups and Settings. It lists what this client has done
+and been told, newest first: every system line the chat showed, the network
+coming up and going down, and every administrative order given or carried
+out, each with a time and a tag (`INFO`, `WARN`, `NET`, `ADMIN`). It lives in
+memory only, holds the last 400 entries, and goes when the app does — it is
+a window on the run, not a file anybody has to clean up. The tab goes away
+with the panel: an appointment that runs out takes both.
+
+**↗** on a line (or *Send to chat* in its right-click menu) puts that one
+entry in front of the whole group. It travels as an ordinary chat message
+wrapped in `[log]…[/log]`, the way a reply travels wrapped in `[re]…[/re]`,
+so a peer on an older build sees the text rather than nothing at all. Every
+client that knows the markers draws it in the monospace code font behind a
+green tick, and the row it came from is ticked too. Anyone can type those
+markers by hand, so the tick says *this was sent as a log line* — not *this
+is a log line nobody touched*.
 
 ## Who is an administrator
 

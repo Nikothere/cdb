@@ -48,6 +48,31 @@ export struct PeerRow {
     label: string,
 }
 
+// One line in the Logs tab, which only an administrator has (see
+// AppState::log in src/main.rs, where the list is kept).
+export struct LogRow {
+    // The entry's own number, which is what "forward this one to the chat"
+    // names: the list is trimmed from the front as it fills up, so a row's
+    // position in it is not a handle on it.
+    id: int,
+    time: string,
+    // What kind of event it was ("NET", "ADMIN", ...) and the colour its
+    // tag is drawn in. Both come from Rust.
+    kind: string,
+    kind-color: color,
+    // The entry rendered as a code span, so the Logs tab draws it in the
+    // same monospace font the forwarded chat line is drawn in. Built in
+    // Rust (src/markdown.rs), which is where the chat line is built too.
+    body: styled-text,
+    // The entry as plain text: what "Copy" puts on the clipboard, and what
+    // is forwarded to the chat.
+    text: string,
+    // Whether this entry has already been forwarded to the chat, which is
+    // what puts the green tick on the row - the same tick the chat line
+    // carries.
+    sent: bool,
+}
+
 export struct GroupRow {
     name: string,
     is-current: bool,
