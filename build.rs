@@ -1,6 +1,7 @@
 use std::path::Path;
 
 fn main() {
+    record_target();
     embed_admin_key();
     let config = slint_build::CompilerConfiguration::new().with_style("material".into());
     slint_build::compile_with_config("ui/app.slint", config).expect("failed to compile Slint UI");
@@ -64,4 +65,16 @@ fn embed_admin_key() {
         panic!("admin_key.hex must hold a 32-byte ed25519 secret key as 64 hex characters");
     }
     println!("cargo:rustc-env=CDB_ADMIN_SECRET_KEY={key}");
+}
+
+/// Records which platform this binary was built for, so the updater can ask
+/// GitHub for the asset that matches it (see `update::asset_names`).
+///
+/// `TARGET` is only set while the build script runs, which is why it is
+/// turned into a compiled-in string here rather than read at startup: a
+/// Windows build cross-compiled on this machine has to look for the Windows
+/// asset, not for whatever the running machine happens to be.
+fn record_target() {
+    let target = std::env::var("TARGET").unwrap_or_else(|_| "unknown".into());
+    println!("cargo:rustc-env=CDB_TARGET={target}");
 }

@@ -82,6 +82,26 @@ pub struct Config {
     /// exists. `false` is the cue to drop it - once: a group the user
     /// deliberately names "Global" afterwards is theirs and is left alone.
     pub dropped_legacy_global: bool,
+    /// Whether to ask GitHub for a newer build when the app starts (see
+    /// `src/update.rs`).
+    ///
+    /// On by default: a chat client that cannot be updated is one everybody
+    /// stays on an old protocol version with. It asks, and says what it
+    /// found; it does not install anything unless
+    /// [`Config::auto_update_install`] is on too.
+    pub auto_update_check: bool,
+    /// Whether a newer build found that way is fetched and put in place
+    /// without being asked.
+    ///
+    /// Off by default. It only ever installs a build the root signed (the
+    /// signature is checked against the key compiled into this binary), and
+    /// it still takes a restart to run it - but replacing the program
+    /// somebody is in the middle of using is their decision to make, not a
+    /// default.
+    pub auto_update_install: bool,
+    /// Whether release candidates count as updates. Off by default: a
+    /// pre-release is published to be tried deliberately.
+    pub update_prerelease: bool,
 }
 
 impl Default for Config {
@@ -111,6 +131,12 @@ impl Default for Config {
             // the cleanup is for. A fresh config has no groups, so running
             // it there does nothing.
             dropped_legacy_global: false,
+            // The honest default for a program that talks to other
+            // copies of itself: it asks whether there is a newer one,
+            // and installs nothing unless told to.
+            auto_update_check: true,
+            auto_update_install: false,
+            update_prerelease: false,
         }
     }
 }
@@ -208,6 +234,11 @@ mod tests {
         assert!(cfg.author_marks.is_empty());
         // Untouched fields keep their defaults.
         assert_eq!(cfg.hotkey_bind, Config::default().hotkey_bind);
+        // Including the ones added since that file was written: a config
+        // from an older build has no update settings in it, and the point of
+        // the updater is that those clients above all start checking.
+        assert!(cfg.auto_update_check);
+        assert!(!cfg.auto_update_install);
     }
 
     #[test]

@@ -25,25 +25,45 @@ pub fn signal_existing_instance() -> bool {
 /// Listens for `--focus` requests from other processes and runs `on_focus`
 /// (on a background thread) for each one. Silently does nothing if the
 /// socket can't be created, so a sandboxed run still starts normally.
+///
+/// The socket is claimed on that thread rather than here, and claimed with a
+/// few retries, because of the one case where it is briefly held by somebody
+/// on their way out: a restart - after an update, above all - hands the
+/// socket from one copy of the app to the next. Waiting a couple of seconds
+/// for it is the difference between the new copy having a working compositor
+/// hotkey and silently not having one until the launch after.
 #[cfg(unix)]
 pub fn start_focus_listener(on_focus: impl Fn() + Send + 'static) {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
 
     let Some(path) = socket_path() else { return };
-    // A socket left behind by a crashed instance would block binding. Only
-    // remove it once we know nobody is listening on it.
-    if !signal_existing_instance() {
-        let _ = std::fs::remove_file(&path);
-    }
-    let Ok(listener) = UnixListener::bind(&path) else {
-        return;
-    };
-    // Anyone who can connect can pop this window to the foreground and steal
-    // the keystrokes that follow, so keep it to this user.
-    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
 
     std::thread::spawn(move || {
+        let mut listener = None;
+        for attempt in 0..CLAIM_ATTEMPTS {
+            if attempt > 0 {
+                std::thread::sleep(CLAIM_RETRY_DELAY);
+            }
+            // A socket left behind by a crashed instance would block
+            // binding. Only remove it once we know nobody is listening on
+            // it - and never while somebody still answers, which is what
+            // makes a genuine second instance give up instead of stealing
+            // the first one's hotkey.
+            if signal_existing_instance() {
+                continue;
+            }
+            let _ = std::fs::remove_file(&path);
+            if let Ok(bound) = UnixListener::bind(&path) {
+                listener = Some(bound);
+                break;
+            }
+        }
+        let Some(listener) = listener else { return };
+        // Anyone who can connect can pop this window to the foreground and
+        // steal the keystrokes that follow, so keep it to this user.
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+
         for stream in listener.incoming() {
             if stream.is_ok() {
                 on_focus();
@@ -51,6 +71,14 @@ pub fn start_focus_listener(on_focus: impl Fn() + Send + 'static) {
         }
     });
 }
+
+/// How many times claiming the socket is attempted, and how long apart. Two
+/// and a half seconds in all, which covers the shutdown grace the outgoing
+/// instance takes to leave its room (`SHUTDOWN_GRACE` in `src/main.rs`).
+#[cfg(unix)]
+const CLAIM_ATTEMPTS: u32 = 10;
+#[cfg(unix)]
+const CLAIM_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Where the focus socket lives.
 ///

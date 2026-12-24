@@ -11,7 +11,7 @@ panel**:
 | Delete message | Takes that one line out of the chat for everybody in the group. |
 | Change nickname… | Renames the message's author. The new name is applied on their own client and announced from there, so everyone picks it up the ordinary way. |
 | Nickname colour | Re-colours that user's nickname, the same way. |
-| Role ▸ | Puts a coloured pill before that person's nickname — OWNR, CWNR, DEV, SPRV, GM, MOD, CM — or **No role** to take it off again. |
+| Role ▸ | Puts a coloured pill before that person's nickname — OWNR, CWNR, DEV, TECH, SPRV, GM, MOD, CM — or **No role** to take it off again. |
 | Timeout ▸ | 1 minute, 5 minutes, 30 minutes, 1 hour, 5 hours, 24 hours, or until lifted. Asks for a reason (optional) before it goes out. |
 | Remove timeout… | Lifts a timeout, also with an optional reason. |
 | **Make administrator ▸** | *Root only.* 1 day, 7 days, 30 days, or until revoked. |
@@ -41,6 +41,122 @@ the ordinary way and it survives a restart. Which also means, exactly as with
 a nickname, that somebody who patches their own build can announce a role
 they were never given. A role is worth no more than the nickname it sits
 next to — if it mattered, it would be a certificate.
+
+## The Logs tab
+
+Every administrator — the root and the people it appointed — gets a fourth
+tab, next to Chat, Groups and Settings. It lists what this client has done
+and been told, newest first: every system line the chat showed, the network
+coming up and going down, and every administrative order given or carried
+out, each with a time and a tag (`INFO`, `WARN`, `NET`, `ADMIN`). It lives in
+memory only, holds the last 400 entries, and goes when the app does — it is
+a window on the run, not a file anybody has to clean up. The tab goes away
+with the panel: an appointment that runs out takes both.
+
+**↗** on a line (or *Send to chat* in its right-click menu) puts that one
+entry in front of the whole group. It travels as an ordinary chat message
+wrapped in `[log]…[/log]`, the way a reply travels wrapped in `[re]…[/re]`,
+so a peer on an older build sees the text rather than nothing at all. Every
+client that knows the markers draws it in the monospace code font behind a
+green tick, and the row it came from is ticked too. Anyone can type those
+markers by hand, so the tick says *this was sent as a log line* — not *this
+is a log line nobody touched*.
+
+## Updating itself
+
+The Settings tab has an **Updates** section: which build this is, a **Check
+now** button, and the three switches that decide how much it does on its own.
+With *Check for updates at startup* on — which is the default — the app asks
+GitHub for the newest release five seconds after launch and again every six
+hours, and says in the chat what it found. With *Install them without
+asking* on as well, it goes ahead and fetches it; either way the new build
+runs from the next start, and the Settings line offers **Restart now**.
+
+**Only a build the root signed is ever installed.** Every release carries a
+detached signature beside it (`<asset>.sig`), made with the root key over the
+version and over every byte of the file, and the client checks it against the
+public key compiled into itself (`ROOT_PUBLIC_KEY_HEX`) before anything is
+replaced. So the download is not what is trusted: a file served by another
+account, from another host, or swapped out on the way is either the root's or
+it is thrown away unopened. A release published **without** a signature
+cannot be installed by this path at all — the app says so and offers the
+link, and the file has to be put in place by hand.
+
+That is the whole reason the updater is built on that key rather than on
+"GitHub said so": every build carries the public half, and a build somebody
+else wrote carries whatever key *they* like, which would hand over the entire
+admin story in one step.
+
+The new binary is written beside the running one and renamed over it — on
+Unix a running program keeps the inode it started from, so this is safe; on
+Windows the running `.exe` is moved aside first and cleared up on a later
+start. Nothing is replaced until the whole download is in memory and its
+signature has been checked, so an interrupted update leaves the old build
+exactly where it was.
+
+Two things it will not do:
+
+- **Replace a copy it cannot write to.** A build run from a `/nix/store`
+  path, or installed into `/usr/bin`, cannot swap itself out; the app says
+  so *before* downloading anything and the **Copy link** button puts the
+  release page on the clipboard.
+- **Go backwards.** Only a version higher than this one counts as an update,
+  so a release that is re-tagged or re-uploaded as something older is passed
+  over, and a signature cannot be lifted off one release and put on an older
+  binary — the version it was made out to is part of what it covers.
+
+What it cannot do is make a release *appear*. GitHub can serve an old
+"latest", or nothing at all, and the client has no way to tell that apart
+from "there is nothing newer" — the signature says a file is the root's, not
+that it is the most recent thing the root signed. Everyone staying current
+still rests on releases actually being published, which is the same
+arrangement as before, only without the copying by hand.
+
+From a terminal, without opening the window:
+
+```sh
+p2p-chat --version                 # what this build calls itself
+p2p-chat --check-update            # the check the app runs at startup
+p2p-chat --check-update --prerelease
+```
+
+### Publishing a release the updater will accept
+
+`make-release.sh` does both halves: it builds the client (with the root key
+explicitly out of the environment, and checks the bytes it produced), then
+signs each artifact with the root build and verifies the signature the way a
+client would.
+
+```sh
+nix-shell --run './make-release.sh'                            # this machine
+nix-shell --run './make-release.sh x86_64-pc-windows-gnu'      # Windows
+```
+
+Signing needs the private key, so it needs the root build: the script uses
+`./cdb-admin`, or whatever `CDB_SIGNER` points at, and says loudly if there
+is none rather than quietly publishing something nobody can install.
+
+Three things have to line up, and the script is built around them:
+
+1. **The version in `Cargo.toml` is what a build calls itself**, and what the
+   signature is made out to. Bump it for every release.
+2. **The tag has to name that version.** `1.6`, `1.6.0` and `v1.6.0` are all
+   read the same way; `nightly` is not a version and is passed over.
+3. **The asset names have to be the ones a client looks for**:
+   `p2p-chat-<target-triple>` (`.exe` on Windows), which is what the script
+   produces, with the plain `p2p-chat` / `p2p-chat.exe` still accepted for
+   the releases published before this. Upload the `.sig` files beside them.
+
+Signing and checking by hand, if ever needed:
+
+```sh
+./cdb-admin --sign-release release/p2p-chat-x86_64-unknown-linux-gnu 1.6.0
+./release/p2p-chat-x86_64-unknown-linux-gnu --verify-release \
+    release/p2p-chat-x86_64-unknown-linux-gnu 1.6.0
+```
+
+The second line is worth running as itself: it is a client build, with no key
+in it, agreeing that the root signed that file.
 
 ## Who is an administrator
 
@@ -142,17 +258,20 @@ every older build.
 
 ### Anything you are going to publish
 
-Use the script. It builds with the key explicitly out of the environment and
-then checks the bytes it produced, refusing to copy a binary that contains
-the root secret:
+Use the script. It builds with the key explicitly out of the environment,
+checks the bytes it produced (refusing to copy a binary that contains the
+root secret), and signs each artifact so the updater will accept it — see
+[Publishing a release the updater will accept](#publishing-a-release-the-updater-will-accept)
+for what has to line up:
 
 ```sh
 nix-shell --run './make-release.sh'                            # this machine
 nix-shell --run './make-release.sh x86_64-pc-windows-gnu'      # Windows
 ```
 
-Publish only what lands in `release/`. Never upload anything out of
-`target/`, and never upload `cdb-admin`.
+Publish only what lands in `release/` — the binaries **and** the `.sig` file
+beside each one, under the names the script gave them. Never upload anything
+out of `target/`, and never upload `cdb-admin`.
 
 These binaries link against `/nix/store` paths, so they run on this machine
 and other NixOS machines with the same libraries — not on a plain
@@ -178,6 +297,12 @@ does not require it.
 3. Rebuild and redistribute to everyone. Clients still on the old build will
    not obey the new key, and will still obey the old one — the public key is
    part of the binary, on purpose.
+
+Note what that does to the updater: releases signed with the new key are
+refused by every client that still has the old one compiled in, and those
+copies cannot update themselves out of the situation. A rotation is
+therefore a redistribution by hand, exactly as it was before there was an
+updater — the first release after one has to reach people some other way.
 
 ## Wire compatibility
 

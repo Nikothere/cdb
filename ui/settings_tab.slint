@@ -38,6 +38,31 @@ export component SettingsTab inherits ScrollView {
     callback hotkey-captured(text: string, ctrl: bool, alt: bool, shift: bool, meta: bool) -> bool;
     callback hotkey-cleared();
 
+    // --- Updates (see src/update.rs) ---
+    in property <string> app-version;
+    // The one line that says where the updater has got to: what it found,
+    // what it is doing, or why it could not. Written from Rust.
+    in property <string> update-status;
+    // True while a check or a download is running, which is what keeps the
+    // buttons from being pressed twice.
+    in property <bool> update-busy;
+    // A newer build exists and has not been put in place yet.
+    in property <bool> update-available;
+    // ...and now it has: all that is left is to restart into it.
+    in property <bool> update-ready;
+    in property <string> update-version;
+    in property <bool> auto-update-check;
+    in property <bool> auto-update-install;
+    in property <bool> update-prerelease;
+
+    callback check-update();
+    callback install-update();
+    callback restart-now();
+    callback copy-release-link();
+    callback auto-update-check-toggled(v: bool);
+    callback auto-update-install-toggled(v: bool);
+    callback update-prerelease-toggled(v: bool);
+
     VerticalLayout {
         padding: Metrics.gap-md;
         spacing: Metrics.gap-md;
@@ -286,6 +311,90 @@ export component SettingsTab inherits ScrollView {
         }
         Text {
             text: "On KDE the bind is registered with the desktop's own shortcut service, so it works while any application is focused - it also shows up in System Settings > Shortcuts as 'CDB Chat'. Elsewhere the app grabs the key itself (Windows, X11); inside a Wayland session that only fires while an X11 window is focused, so there bind a desktop shortcut to 'p2p-chat --focus' instead - it raises this window, and starts the app if it isn't running.";
+            font-size: 9.5px;
+            color: Palette.foreground.with-alpha(0.5);
+            wrap: word-wrap;
+        }
+
+        Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
+
+        // --- Updates (see src/update.rs) ---
+        Text { text: "Updates"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text {
+                text: "This build: " + root.app-version;
+                color: Palette.foreground;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: root.update-busy ? "Checking..." : "Check now";
+                enabled: !root.update-busy;
+                clicked => { root.check-update(); }
+            }
+        }
+
+        if root.update-status != "": Text {
+            text: root.update-status;
+            font-size: 10.5px;
+            color: Palette.foreground.with-alpha(0.75);
+            wrap: word-wrap;
+        }
+
+        // Only one of these is ever up: either there is a newer build to
+        // fetch, or it has been fetched and is waiting for a restart.
+        if root.update-available && !root.update-ready: HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Button {
+                text: "Install " + root.update-version;
+                primary: true;
+                enabled: !root.update-busy;
+                clicked => { root.install-update(); }
+            }
+            Button {
+                text: "Copy link";
+                clicked => { root.copy-release-link(); }
+            }
+        }
+
+        if root.update-ready: HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text {
+                text: root.update-version + " is in place - restart to run it.";
+                color: Palette.foreground;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+            Button {
+                text: "Restart now";
+                primary: true;
+                clicked => { root.restart-now(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: "Check for updates at startup:"; color: Palette.foreground; vertical-alignment: center; }
+            Switch { checked: root.auto-update-check; toggled => { root.auto-update-check-toggled(self.checked); } }
+        }
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: "Install them without asking:"; color: Palette.foreground; vertical-alignment: center; }
+            Switch { checked: root.auto-update-install; toggled => { root.auto-update-install-toggled(self.checked); } }
+        }
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: "Offer release candidates:"; color: Palette.foreground; vertical-alignment: center; }
+            Switch { checked: root.update-prerelease; toggled => { root.update-prerelease-toggled(self.checked); } }
+        }
+
+        Text {
+            text: "Updates come from the project's GitHub releases, and only a build signed with the root key is ever installed - the signature is checked against the key compiled into this copy, so a file served from anywhere else, by any account, is either the root's or refused. The running file is replaced in place; nothing is replaced until the download has been checked, and the new build runs from the next start. A copy installed somewhere read-only (a /nix/store path, /usr/bin) cannot replace itself: use 'Copy link' and install it by hand.";
             font-size: 9.5px;
             color: Palette.foreground.with-alpha(0.5);
             wrap: word-wrap;

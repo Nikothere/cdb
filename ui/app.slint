@@ -1,9 +1,10 @@
 import { Palette, ScrollView, LineEdit, Button } from "std-widgets.slint";
 import { Metrics, M3IconButton, M3SegmentedItem, AppPalette } from "theme.slint";
-import { MessageRow, PeerRow, GroupRow, RoleChoice } from "types.slint";
+import { MessageRow, PeerRow, GroupRow, LogRow, RoleChoice } from "types.slint";
 import { ChatTab } from "chat_tab.slint";
 import { GroupsTab } from "groups_tab.slint";
 import { SettingsTab } from "settings_tab.slint";
+import { LogsTab } from "logs_tab.slint";
 
 export { MessageRow, PeerRow, GroupRow }
 
@@ -81,6 +82,26 @@ export component AppWindow inherits Window {
     in-out property <string> admin-dialog-confirm-text: "Apply";
     in-out property <string> admin-dialog-input;
 
+    // What the Logs tab shows, newest first, filled in from Rust
+    // (AppState::log). Only an administrator has the tab at all, and
+    // nothing is kept here that is not already on this client's screen.
+    in-out property <[LogRow]> logs: [];
+
+    // --- Updates (see src/update.rs) ---
+    //
+    // What this build calls itself, and where the updater has got to. All of
+    // it is written from Rust; the UI only reads it and offers the buttons
+    // that act on it.
+    in-out property <string> app-version;
+    in-out property <string> update-status;
+    in-out property <bool> update-busy: false;
+    in-out property <bool> update-available: false;
+    in-out property <bool> update-ready: false;
+    in-out property <string> update-version;
+    in-out property <bool> auto-update-check: true;
+    in-out property <bool> auto-update-install: false;
+    in-out property <bool> update-prerelease: false;
+
     in-out property <string> hotkey-bind: "Alt+C";
     in-out property <string> hotkey-status;
 
@@ -137,11 +158,25 @@ export component AppWindow inherits Window {
     callback admin-revoke(author-id: string, author: string);
     callback admin-dialog-confirmed(text: string);
     callback admin-dialog-cancelled();
+    // The Logs tab: forward one entry to the chat (by the number it
+    // carries), copy one, and empty the list.
+    callback send-log(id: int);
+    callback copy-log(text: string);
+    callback clear-logs();
     callback copy-peer-id();
     callback apply-seed();
     callback random-seed();
     callback hotkey-captured(text: string, ctrl: bool, alt: bool, shift: bool, meta: bool) -> bool;
     callback hotkey-cleared();
+    // The updater: ask GitHub, fetch and put the new build in place, and
+    // restart into it. Each one hands off to a thread in Rust.
+    callback check-update();
+    callback install-update();
+    callback restart-now();
+    callback copy-release-link();
+    callback auto-update-check-toggled(v: bool);
+    callback auto-update-install-toggled(v: bool);
+    callback update-prerelease-toggled(v: bool);
     callback close-window();
     callback minimize-window();
 
@@ -263,6 +298,12 @@ export component AppWindow inherits Window {
                 M3SegmentedItem { text: "Chat"; selected: root.active-tab == 0; clicked => { root.active-tab = 0; } }
                 M3SegmentedItem { text: "Groups"; selected: root.active-tab == 1; clicked => { root.active-tab = 1; } }
                 M3SegmentedItem { text: "Settings"; selected: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+                // The Logs tab is the Admin panel's other half, so it is
+                // there for everybody who has the panel - the root and the
+                // administrators it appointed - and for nobody else. Rust
+                // puts the user back on the Chat tab if an appointment runs
+                // out while they are looking at it.
+                if root.is-admin: M3SegmentedItem { text: "Logs"; selected: root.active-tab == 3; clicked => { root.active-tab = 3; } }
 
                 Rectangle { horizontal-stretch: 1; }
 
@@ -416,6 +457,32 @@ export component AppWindow inherits Window {
                 random-seed => { root.random-seed(); }
                 hotkey-captured(t, c, a, s, m) => { return root.hotkey-captured(t, c, a, s, m); }
                 hotkey-cleared => { root.hotkey-cleared(); }
+                app-version: root.app-version;
+                update-status: root.update-status;
+                update-busy: root.update-busy;
+                update-available: root.update-available;
+                update-ready: root.update-ready;
+                update-version: root.update-version;
+                auto-update-check: root.auto-update-check;
+                auto-update-install: root.auto-update-install;
+                update-prerelease: root.update-prerelease;
+                check-update => { root.check-update(); }
+                install-update => { root.install-update(); }
+                restart-now => { root.restart-now(); }
+                copy-release-link => { root.copy-release-link(); }
+                auto-update-check-toggled(v) => { root.auto-update-check-toggled(v); }
+                auto-update-install-toggled(v) => { root.auto-update-install-toggled(v); }
+                update-prerelease-toggled(v) => { root.update-prerelease-toggled(v); }
+            }
+
+            if root.is-admin: LogsTab {
+                visible: root.active-tab == 3;
+                width: 100%;
+                height: 100%;
+                logs: root.logs;
+                send-log(id) => { root.send-log(id); }
+                copy-log(text) => { root.copy-log(text); }
+                clear-logs => { root.clear-logs(); }
             }
         }
     }

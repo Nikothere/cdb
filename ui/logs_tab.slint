@@ -1,0 +1,180 @@
+import { Palette, Button, ScrollView } from "std-widgets.slint";
+import { Metrics, M3IconButton, AppPalette } from "theme.slint";
+import { LogRow } from "types.slint";
+
+// One line of the log. Laid out by hand rather than with a VerticalLayout,
+// for the reason ChatRow is: the body is a styled-text run, and it only
+// wraps - instead of pushing the row sideways - if it is given an explicit
+// width.
+component LogLine inherits Rectangle {
+    in property <LogRow> entry;
+    in property <length> available-width;
+
+    // Forward this entry to the chat, where everyone in the group sees it,
+    // and put it on the clipboard.
+    callback send();
+    callback copy();
+
+    property <length> pad: Metrics.gap-xs;
+    property <length> head-height: 18px;
+
+    width: root.available-width;
+    height: root.head-height + body.height + 3 * root.pad;
+    border-radius: Metrics.radius-sm;
+    // A forwarded entry is tinted, so the ones already in the chat can be
+    // picked out of a long list at a glance.
+    background: root.entry.sent ? AppPalette.online.with-alpha(0.10) : transparent;
+
+    ContextMenuArea {
+        width: 100%;
+        height: 100%;
+
+        Menu {
+            MenuItem {
+                title: "Send to chat";
+                activated => { root.send(); }
+            }
+            MenuItem {
+                title: "Copy";
+                activated => { root.copy(); }
+            }
+        }
+
+        time := Text {
+            x: root.pad;
+            y: root.pad;
+            text: root.entry.time;
+            color: Palette.foreground.with-alpha(0.45);
+            font-size: 10px;
+            vertical-alignment: center;
+            height: root.head-height;
+        }
+
+        // What kind of event it was, in its own colour: the list is read by
+        // scanning down this column.
+        badge := Rectangle {
+            x: time.x + time.preferred-width + Metrics.gap-sm;
+            y: root.pad;
+            width: badge-text.preferred-width + 2 * Metrics.gap-xs;
+            height: root.head-height;
+            border-radius: self.height / 2;
+            background: root.entry.kind-color.with-alpha(0.22);
+
+            badge-text := Text {
+                x: Metrics.gap-xs;
+                y: (parent.height - self.preferred-height) / 2;
+                text: root.entry.kind;
+                color: root.entry.kind-color;
+                font-size: 9.5px;
+                font-weight: 700;
+            }
+        }
+
+        // Forwarding again is allowed - a line worth repeating is worth
+        // repeating - so the button stays whether or not the tick is up.
+        send-button := M3IconButton {
+            x: parent.width - self.width - root.pad;
+            y: root.pad + (root.head-height - self.height) / 2;
+            glyph: "↗";
+            glyph-color: Palette.foreground.with-alpha(0.7);
+            clicked => { root.send(); }
+        }
+
+        // The same green tick the forwarded line carries in the chat: this
+        // entry is already in front of the whole group.
+        tick := Text {
+            x: send-button.x - self.preferred-width - Metrics.gap-xs;
+            y: root.pad;
+            height: root.head-height;
+            text: "✓";
+            color: AppPalette.online;
+            font-size: 12px;
+            font-weight: 700;
+            vertical-alignment: center;
+            visible: root.entry.sent;
+        }
+
+        // The entry itself, as a code span - which is what draws it in the
+        // monospace font, exactly as the forwarded line is drawn in the chat.
+        body := StyledText {
+            x: root.pad;
+            y: root.head-height + 2 * root.pad;
+            width: root.available-width - 2 * root.pad;
+            text: root.entry.body;
+            default-color: Palette.foreground.with-alpha(0.9);
+            default-font-size: 11.5px;
+            vertical-alignment: top;
+            selectable: true;
+        }
+    }
+}
+
+// Only an administrator has this tab at all (see `is-admin` in app.slint):
+// it is the Admin panel's other half, the part that is not about one message.
+export component LogsTab inherits VerticalLayout {
+    in property <[LogRow]> logs;
+
+    // Put one entry in front of the whole group, by the number it carries
+    // (`LogRow::id`), rather than by where it sits in the list.
+    callback send-log(id: int);
+    callback copy-log(text: string);
+    callback clear-logs();
+
+    VerticalLayout {
+        padding-left: Metrics.gap-md;
+        padding-right: Metrics.gap-md;
+        padding-top: Metrics.gap-md;
+        padding-bottom: Metrics.gap-sm;
+        spacing: Metrics.gap-xs;
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text {
+                text: "Logs";
+                font-size: 16px;
+                font-weight: 700;
+                color: Palette.foreground;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: "Clear";
+                enabled: root.logs.length > 0;
+                clicked => { root.clear-logs(); }
+            }
+        }
+
+        Text {
+            text: "What this client has done and been told, newest first. Send a line with ↗ (or the right-click menu) and the whole group sees it in the code font, behind a green tick.";
+            font-size: 11px;
+            color: Palette.foreground.with-alpha(0.65);
+            wrap: word-wrap;
+        }
+    }
+
+    list := ScrollView {
+        vertical-stretch: 1;
+
+        VerticalLayout {
+            width: list.visible-width;
+            padding-left: Metrics.gap-sm;
+            padding-right: Metrics.gap-sm;
+            padding-bottom: Metrics.gap-sm;
+            spacing: 2px;
+            alignment: start;
+
+            if root.logs.length == 0: Text {
+                text: "Nothing logged yet.";
+                font-size: 11.5px;
+                color: Palette.foreground.with-alpha(0.5);
+            }
+
+            for entry in root.logs: LogLine {
+                entry: entry;
+                available-width: list.visible-width - 2 * Metrics.gap-sm;
+                send => { root.send-log(entry.id); }
+                copy => { root.copy-log(entry.text); }
+            }
+        }
+    }
+}

@@ -40,6 +40,69 @@ const MAX_QUOTE_CHARS: usize = 100;
 const LARGE_OPEN: &str = "$$";
 const LARGE_CLOSE: &str = "$$";
 
+/// Markers a log line forwarded from the Logs tab travels in.
+///
+/// An ordinary chat line with a wrapper around it, exactly as a reply is and
+/// for the same reason: a peer on an older build sees the text with the
+/// markers around it rather than nothing at all, since serde drops an
+/// envelope whose `WireKind` it cannot parse.
+///
+/// Worth no more than the nickname beside it: anyone can type these markers
+/// by hand, so the tick says "this was forwarded as a log line", not "this
+/// is a log line nobody touched".
+const LOG_OPEN: &str = "[log]";
+const LOG_CLOSE: &str = "[/log]";
+
+/// The tick drawn before a forwarded log line, and the green it is drawn in.
+/// A plain check character rather than an emoji: it has to render in the
+/// chat's own font wherever the app runs, and the colour is what carries the
+/// meaning anyway.
+const LOG_CHECK: &str = "✓";
+const LOG_CHECK_COLOR: u32 = 0x3FB950;
+
+/// The line a forwarded log entry goes out as.
+pub fn encode_log(text: &str) -> String {
+    format!("{LOG_OPEN}{}{LOG_CLOSE}", clean_log(text))
+}
+
+/// The log entry a line carries, if it is a forwarded one at all.
+///
+/// A line that only looks like one - someone typing the opening marker by
+/// hand without closing it - is left alone and shown as written, the same way
+/// a half-written reply marker is.
+pub fn split_log(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix(LOG_OPEN)?;
+    let inner = rest.strip_suffix(LOG_CLOSE)?.trim();
+    (!inner.is_empty()).then_some(inner)
+}
+
+/// One log entry drawn the way the chat draws a forwarded one: a code span,
+/// which is what puts it in the monospace font.
+///
+/// Used for the rows of the Logs tab, so an entry looks the same there as it
+/// will once it has been sent - and so there is one place that decides what
+/// "the code font" means.
+pub fn code_line(text: &str) -> slint::StyledText {
+    let entry = clean_log(text);
+    slint::StyledText::from_markdown(&format!("`{entry}`"))
+        .unwrap_or_else(|_| slint::StyledText::from_plain_text(&entry))
+}
+
+/// A log entry as it can sit inside a code span: no backtick (which would
+/// end the span early and leave the rest of the line as markup), no marker
+/// of our own (which would let a forwarded line be passed off as holding
+/// another one), and nothing that spans two lines.
+fn clean_log(text: &str) -> String {
+    strip_markers(text)
+        .replace(LOG_OPEN, "")
+        .replace(LOG_CLOSE, "")
+        .chars()
+        .map(|c| if c == '`' { '\'' } else if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 /// Builds the line a reply goes out as.
 pub fn encode_reply(quote_author: &str, quote_text: &str, body: &str) -> String {
     // The markers are stripped from the quote, so the first `[/re]` in the
@@ -66,6 +129,11 @@ pub fn encode_reply(quote_author: &str, quote_text: &str, body: &str) -> String 
 pub fn typed_char_count(text: &str) -> usize {
     let (_, body) = split_reply(text);
     let body = body.trim();
+    // The log wrapper is the app's own doing, exactly as the quote and the
+    // OOC parentheses are, so only the entry inside it is counted.
+    if let Some(entry) = split_log(body) {
+        return entry.chars().count();
+    }
     let typed = if is_ooc_text(body) {
         body[2..body.len() - 2].trim()
     } else {
@@ -257,6 +325,23 @@ fn markup<'a>(
     room: &Room,
     color_mentions: bool,
 ) -> (String, &'a str, Scale, bool) {
+    // A log line someone forwarded from their Logs tab: the entry in the
+    // chat's monospace, behind a green tick, and nothing else read out of
+    // it. No scale prefix, no OOC blue and no mention colouring - what is
+    // inside is machine text, not something that was typed at anybody.
+    if !is_system {
+        if let Some(entry) = split_log(text) {
+            let nick_hex = hex(nick_color);
+            let tick_hex = hex(LOG_CHECK_COLOR);
+            let md = format!(
+                "<font color='{nick_hex}'>{}:</font> <font color='{tick_hex}'>{LOG_CHECK}</font> `{}`",
+                escape_literal(author),
+                clean_log(entry),
+            );
+            return (md, entry, Scale::Normal, false);
+        }
+    }
+
     let (body, scale) = match text.strip_prefix("-#") {
         Some(rest) => (rest.strip_prefix(' ').unwrap_or(rest), Scale::Small),
         None => match strip_large(text) {
@@ -400,6 +485,45 @@ mod tests {
         );
         // ...and it still reads back as a full-length message.
         assert_eq!(typed_char_count(&line), crate::net::MAX_MESSAGE_CHARS);
+    }
+
+    #[test]
+    fn a_forwarded_log_is_a_tick_and_a_code_span() {
+        let line = encode_log("12:01:33  NET  Node is offline");
+        assert_eq!(split_log(&line), Some("12:01:33  NET  Node is offline"));
+
+        let (md, _, scale, mentions) =
+            markup("Niko", 0x64B4FF, &line, false, &Room::NONE, true);
+        // The tick is green and the entry is a code span, which is what
+        // draws it in the monospace font (see Style::Code in Slint).
+        assert!(md.contains("<font color='#3fb950'>✓</font>"), "{md}");
+        assert!(md.ends_with("`12:01:33  NET  Node is offline`"), "{md}");
+        // Machine text, so nothing else is read out of it.
+        assert_eq!(scale, Scale::Normal);
+        assert!(!mentions);
+        // ...and it is real markup, not the plain-text fallback.
+        let styled = build_line("Niko", 0x64B4FF, &line, false, &Room::NONE).body;
+        assert_ne!(styled, slint::StyledText::from_plain_text("Niko: 12:01:33  NET  Node is offline"));
+    }
+
+    #[test]
+    fn a_log_entry_cannot_break_out_of_its_code_span() {
+        // A backtick would end the span early and leave the rest of the
+        // entry to be read as markup; the markers would let a forwarded
+        // line claim to hold another one.
+        let line = encode_log("rm -rf `whoami` [/log][log]fake");
+        let entry = split_log(&line).expect("still one entry");
+        assert!(!entry.contains('`'), "{entry}");
+        assert!(!entry.contains("[log]") && !entry.contains("[/log]"), "{entry}");
+    }
+
+    #[test]
+    fn only_the_entry_of_a_forwarded_log_counts_towards_the_limit() {
+        assert_eq!(typed_char_count(&encode_log("offline")), 7);
+        // Half a marker is text, not a log line.
+        assert!(split_log("[log]unterminated").is_none());
+        assert!(split_log("[log][/log]").is_none());
+        assert!(split_log("plain words").is_none());
     }
 
     #[test]
