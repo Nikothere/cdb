@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 /// The root's public key, hex-encoded: the one key every build trusts on
 /// sight. Present in every build, root or not.
 pub const ROOT_PUBLIC_KEY_HEX: &str =
-    "7310fa89d66d7df93c99bd273b7418431a65423772e7949eb682102da409a286";
+    "dc9e7ecf7408a859e0aa81e0538e53d4786f32823bf324fd6ea1ac4fb68e3db2";
 
 /// Longest reason accepted on a timeout, on lifting one, or on removing an
 /// administrator.

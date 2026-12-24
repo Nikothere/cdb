@@ -306,13 +306,14 @@ updater — the first release after one has to reach people some other way.
 
 ## Wire compatibility
 
-The protocol version is 6 (`PROTOCOL_VERSION` in `src/net.rs`): v3 added the
+The protocol version is 7 (`PROTOCOL_VERSION` in `src/net.rs`): v3 added the
 message id a deletion names and administrative orders, v4 added the
 certificate an order can carry, v5 adds nothing at all — it exists to cut
 off builds that trust the root key which was published by accident, since
 those clients would otherwise go on obeying whoever holds it, and that one
-must never be made backwards compatible — and v6 adds the role an author
-carries to every message.
+must never be made backwards compatible — v6 adds the role an author
+carries to every message, and v7 again adds nothing, cutting off the builds
+that trust the second root key to be published by accident.
 
 A client on an older version is told the peer is running a different build
 rather than quietly misreading it, so everyone in a group has to be on the

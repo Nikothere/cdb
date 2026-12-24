@@ -52,7 +52,11 @@ const TICKET_PREFIX: &str = "p2pchat:";
 /// v6 adds the role an author carries ([`admin::Role`]) to every message, so
 /// the pill before their nickname is drawn by everyone who hears them rather
 /// than only by whoever was listening when the role was given.
-const PROTOCOL_VERSION: u8 = 6;
+///
+/// v7, like v5, adds nothing: the root key of v5 and v6 was published too, in
+/// a binary committed by accident, and this cuts off the builds that trust
+/// it. It must never be made backwards compatible either.
+const PROTOCOL_VERSION: u8 = 7;
 
 /// Ceiling for a single gossip message, which must match across the network
 /// or large messages become undeliverable for whoever configured less.

@@ -71,14 +71,16 @@ for target in "${targets[@]}"; do
     name="p2p-chat-$triple"
     case "$triple" in *windows*) bin="$bin.exe"; name="$name.exe" ;; esac
 
-    if [ -n "$secret" ] && strings "$bin" | grep -qF "$secret"; then
+    # Searched directly, not through `strings | grep -q`: under pipefail a
+    # match makes grep quit early, strings dies of SIGPIPE, and the pipeline
+    # counts as "not found" - the check passed exactly when it should not.
+    if [ -n "$secret" ] && grep -aqF -- "$secret" "$bin"; then
         echo "REFUSING: $bin contains the root private key. Nothing was copied to $out/." >&2
         exit 1
     fi
     # Belt and braces: any bare 64-hex string that is not the public key is
     # suspicious in a client binary.
-    if strings "$bin" | grep -qE '^[0-9a-f]{64}$' && \
-       [ "$(strings "$bin" | grep -cE '^[0-9a-f]{64}$')" -gt 1 ]; then
+    if [ "$(strings "$bin" | grep -cE '^[0-9a-f]{64}$')" -gt 1 ]; then
         echo "WARNING: $bin holds more than one 64-hex string - check what they are." >&2
     fi
 
