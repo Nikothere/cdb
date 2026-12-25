@@ -74,6 +74,24 @@ pub struct Role {
     pub color: u32,
 }
 
+impl Role {
+    /// The name in the language the user reads. `name` stays the English
+    /// one, and neither goes on the wire - the tag does.
+    pub fn label(&self) -> String {
+        match self.tag {
+            "OWNR" => tr!("Owner", "Владелец"),
+            "CWNR" => tr!("Co-owner", "Совладелец"),
+            "DEV" => tr!("Developer", "Разработчик"),
+            "TECH" => tr!("Technician", "Техник"),
+            "SPRV" => tr!("Supervisor", "Куратор"),
+            "GM" => tr!("Game master", "Гейм-мастер"),
+            "MOD" => tr!("Moderator", "Модератор"),
+            "CM" => tr!("Community manager", "Комьюнити-менеджер"),
+            _ => self.name.to_string(),
+        }
+    }
+}
+
 /// Every role there is, highest first - which is the order the Admin panel
 /// offers them in.
 pub const ROLES: &[Role] = &[
@@ -243,7 +261,16 @@ impl AdminAction {
 /// says.
 pub fn duration_label(seconds: u64) -> String {
     match seconds {
-        TIMEOUT_UNTIL_LIFTED => "until it is lifted".to_string(),
+        TIMEOUT_UNTIL_LIFTED => tr!("until it is lifted", "до снятия"),
+        s if crate::i18n::is_russian() => {
+            let (n, one, few, many) = match s {
+                s if s % 86_400 == 0 => (s / 86_400, "день", "дня", "дней"),
+                s if s % 3600 == 0 => (s / 3600, "час", "часа", "часов"),
+                s if s % 60 == 0 => (s / 60, "минута", "минуты", "минут"),
+                s => (s, "секунда", "секунды", "секунд"),
+            };
+            format!("{n} {}", crate::i18n::plural(n, one, few, many))
+        }
         60 => "1 minute".to_string(),
         3600 => "1 hour".to_string(),
         86_400 => "1 day".to_string(),

@@ -77,20 +77,20 @@ component ChatRow inherits Rectangle {
 
         Menu {
             MenuItem {
-                title: "Reply";
+                title: @tr("Reply");
                 // Nothing to reply to on a line the app wrote itself.
                 enabled: !root.msg.is-system;
                 activated => { root.reply(); }
             }
             MenuItem {
-                title: "Copy";
+                title: @tr("Copy");
                 activated => { root.copy(); }
             }
             MenuSeparator { }
             // A sub-menu rather than a flat list of colours: picking one is a
             // second question, asked only once "Mark author" is chosen.
             Menu {
-                title: "Mark author";
+                title: @tr("Mark author");
                 // There is nobody to mark on a line the app wrote itself.
                 enabled: !root.msg.is-system;
                 for choice in AuthorMarks.choices: MenuItem {
@@ -99,7 +99,7 @@ component ChatRow inherits Rectangle {
                 }
                 MenuSeparator { }
                 MenuItem {
-                    title: "Remove mark";
+                    title: @tr("Remove mark");
                     enabled: root.msg.marked;
                     activated => { root.clear-mark(); }
                 }
@@ -107,16 +107,16 @@ component ChatRow inherits Rectangle {
             // Nothing below this point exists in an ordinary build.
             if root.is-admin: MenuSeparator { }
             if root.is-admin: Menu {
-                title: "Admin panel";
+                title: @tr("Admin panel");
                 MenuItem {
-                    title: "Delete message";
+                    title: @tr("Delete message");
                     // A line the app wrote itself was never on the wire, so
                     // there is no message for anyone else to delete.
                     enabled: root.msg.mid != "";
                     activated => { root.admin-delete(); }
                 }
                 MenuItem {
-                    title: "Change nickname...";
+                    title: @tr("Change nickname...");
                     enabled: root.msg.author-id != "";
                     activated => { root.admin-rename(); }
                 }
@@ -124,7 +124,7 @@ component ChatRow inherits Rectangle {
                 // root: it is a label on a nickname, and nothing in the
                 // protocol is decided by one.
                 Menu {
-                    title: "Role";
+                    title: @tr("Role");
                     enabled: root.msg.author-id != "";
                     for choice in root.role-choices: MenuItem {
                         title: choice.name + "  (" + choice.tag + ")";
@@ -132,12 +132,12 @@ component ChatRow inherits Rectangle {
                     }
                     MenuSeparator { }
                     MenuItem {
-                        title: "No role";
+                        title: @tr("No role");
                         activated => { root.admin-set-role(""); }
                     }
                 }
                 Menu {
-                    title: "Nickname colour";
+                    title: @tr("Nickname colour");
                     enabled: root.msg.author-id != "";
                     for choice in AuthorMarks.choices: MenuItem {
                         title: choice.name;
@@ -145,7 +145,7 @@ component ChatRow inherits Rectangle {
                     }
                 }
                 Menu {
-                    title: "Timeout";
+                    title: @tr("Timeout");
                     enabled: root.msg.author-id != "";
                     for choice in Timeouts.choices: MenuItem {
                         title: choice.name;
@@ -153,13 +153,13 @@ component ChatRow inherits Rectangle {
                     }
                 }
                 MenuItem {
-                    title: "Remove timeout...";
+                    title: @tr("Remove timeout...");
                     enabled: root.msg.author-id != "";
                     activated => { root.admin-untimeout(); }
                 }
                 if root.is-root: MenuSeparator { }
                 if root.is-root: Menu {
-                    title: "Make administrator";
+                    title: @tr("Make administrator");
                     enabled: root.msg.author-id != "";
                     for choice in Grants.choices: MenuItem {
                         title: choice.name;
@@ -167,7 +167,7 @@ component ChatRow inherits Rectangle {
                     }
                 }
                 if root.is-root: MenuItem {
-                    title: "Remove administrator...";
+                    title: @tr("Remove administrator...");
                     enabled: root.msg.author-id != "";
                     activated => { root.admin-revoke(); }
                 }
@@ -435,8 +435,9 @@ export component ChatTab inherits VerticalLayout {
                 width: list.visible-width - 2 * Metrics.gap-sm;
                 // Participants are only a number worth showing once there is
                 // a group to have them in.
-                text: "Group: " + root.room
-                    + (root.in-group ? "  ·  Participants: " + root.participant-count : "");
+                text: root.in-group
+                    ? @tr("Group: {}  ·  Participants: {}", root.room, root.participant-count)
+                    : @tr("Group: {}", root.room);
                 color: Palette.foreground.with-alpha(0.65);
                 font-size: 11px;
                 wrap: word-wrap;
@@ -503,7 +504,7 @@ export component ChatTab inherits VerticalLayout {
         Text {
             width: 100%;
             height: 100%;
-            text: root.unread-mention ? "↓  New message mentioning you" : "↓  New messages";
+            text: root.unread-mention ? @tr("↓  New message mentioning you") : @tr("↓  New messages");
             color: Palette.foreground;
             font-size: 11px;
             font-weight: root.unread-mention ? 700 : 400;
@@ -573,7 +574,7 @@ export component ChatTab inherits VerticalLayout {
 
             Text {
                 horizontal-stretch: 1;
-                text: "Replying to " + root.reply-author + ": " + root.reply-text;
+                text: @tr("Replying to {}: {}", root.reply-author, root.reply-text);
                 color: Palette.foreground.with-alpha(0.7);
                 font-size: 11px;
                 vertical-alignment: center;
@@ -618,8 +619,8 @@ export component ChatTab inherits VerticalLayout {
             horizontal-stretch: 1;
             enabled: root.in-group;
             placeholder-text: root.in-group
-                ? "Click here to start typing"
-                : "Join a group in the Groups tab to start chatting";
+                ? @tr("Click here to start typing")
+                : @tr("Join a group in the Groups tab to start chatting");
             text <=> root.message-input;
             accepted => { root.send-message(); }
             edited(text) => { root.input-edited(text); }
@@ -664,7 +665,7 @@ export component ChatTab inherits VerticalLayout {
         }
 
         Button {
-            text: "Send";
+            text: @tr("Send");
             primary: true;
             enabled: root.in-group;
             clicked => { root.send-message(); }

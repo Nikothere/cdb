@@ -28,9 +28,9 @@ export component GroupsTab inherits ScrollView {
         spacing: Metrics.gap-md;
         alignment: start;
 
-        Text { text: "Groups"; font-size: 16px; font-weight: 700; color: Palette.foreground; }
+        Text { text: @tr("Groups"); font-size: 16px; font-weight: 700; color: Palette.foreground; }
         Text {
-            text: "You start in no group at all, and can only chat inside one. Create a group below, join one from your list, or paste someone's invite code further down. Star a group to keep a tab for it under the main tabs.";
+            text: @tr("You start in no group at all, and can only chat inside one. Create a group below, join one from your list, or paste someone's invite code further down. Star a group to keep a tab for it under the main tabs.");
             font-size: 11px;
             color: Palette.foreground.with-alpha(0.65);
             wrap: word-wrap;
@@ -40,11 +40,11 @@ export component GroupsTab inherits ScrollView {
             spacing: Metrics.gap-sm;
             LineEdit {
                 horizontal-stretch: 1;
-                placeholder-text: "New group name...";
+                placeholder-text: @tr("New group name...");
                 text <=> root.new-group-input;
                 accepted => { root.add-group(); }
             }
-            Button { text: "Add"; clicked => { root.add-group(); } }
+            Button { text: @tr("Add"); clicked => { root.add-group(); } }
         }
 
         // The user's own list of groups: what they can get back to. A group
@@ -53,7 +53,7 @@ export component GroupsTab inherits ScrollView {
         VerticalLayout {
             spacing: Metrics.gap-xs;
             if root.groups.length == 0: Text {
-                text: "No groups yet.";
+                text: @tr("No groups yet.");
                 font-size: 11.5px;
                 color: Palette.foreground.with-alpha(0.5);
             }
@@ -77,13 +77,13 @@ export component GroupsTab inherits ScrollView {
                     clicked => { root.toggle-bookmark(g.name); }
                 }
                 if !g.is-current: Button {
-                    text: "Join";
+                    text: @tr("Join");
                     clicked => { root.join-group(g.name); }
                 }
                 // Leaving puts the user back in no group, rather than in
                 // some other one.
                 if g.is-current: Button {
-                    text: "Leave";
+                    text: @tr("Leave");
                     clicked => { root.leave-group(); }
                 }
                 // Removes the row from the list for good; the current group
@@ -98,9 +98,9 @@ export component GroupsTab inherits ScrollView {
 
         Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
 
-        Text { text: "Invite"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
+        Text { text: @tr("Invite"); font-size: 14px; font-weight: 700; color: Palette.foreground; }
         Button {
-            text: "Copy Invite Ticket";
+            text: @tr("Copy Invite Ticket");
             // An invite code is a code for one group, so there is none to
             // copy while the user is in no group.
             enabled: root.in-group;
@@ -114,28 +114,28 @@ export component GroupsTab inherits ScrollView {
             Text {
                 x: 8px; y: 6px;
                 width: parent.width - 16px;
-                text: root.in-group ? root.invite-ticket : "Join a group to get its invite code.";
+                text: root.in-group ? root.invite-ticket : @tr("Join a group to get its invite code.");
                 font-size: 10.5px;
                 color: Palette.foreground.with-alpha(0.8);
                 wrap: word-wrap;
             }
         }
 
-        Text { text: "Join via invite ticket or Peer ID:"; font-size: 11.5px; color: Palette.foreground.with-alpha(0.8); }
+        Text { text: @tr("Join via invite ticket or Peer ID:"); font-size: 11.5px; color: Palette.foreground.with-alpha(0.8); }
         HorizontalLayout {
             spacing: Metrics.gap-sm;
             LineEdit {
                 horizontal-stretch: 1;
-                placeholder-text: "p2pchat:... or NodeId";
+                placeholder-text: @tr("p2pchat:... or NodeId");
                 text <=> root.connect-input;
                 accepted => { root.connect(); }
             }
-            Button { text: "Connect"; clicked => { root.connect(); } }
+            Button { text: @tr("Connect"); clicked => { root.connect(); } }
         }
 
         Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
 
-        Text { text: "Participants"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
+        Text { text: @tr("Participants"); font-size: 14px; font-weight: 700; color: Palette.foreground; }
         Text { text: "● " + root.you-label; font-size: 12.5px; color: Palette.foreground; }
         for p in root.peers: Text {
             text: "● " + p.label;

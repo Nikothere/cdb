@@ -1,5 +1,6 @@
 import { Palette, LineEdit, Button, Slider, Switch, ScrollView } from "std-widgets.slint";
-import { ColorSwatchPicker, Metrics } from "theme.slint";
+import { AppPalette, ColorSwatchPicker, M3SegmentedItem, Metrics } from "theme.slint";
+import { SoundRow } from "types.slint";
 
 export component SettingsTab inherits ScrollView {
     in-out property <string> nickname;
@@ -38,6 +39,27 @@ export component SettingsTab inherits ScrollView {
     callback hotkey-captured(text: string, ctrl: bool, alt: bool, shift: bool, meta: bool) -> bool;
     callback hotkey-cleared();
 
+    // --- Language and ping sounds (see src/i18n.rs and src/sound.rs) ---
+    in property <string> language;
+    in property <bool> sound-enabled;
+    in property <bool> sound-only-me;
+    // 0 to 1, as Rust and the config keep it.
+    in property <float> sound-volume;
+    in property <[SoundRow]> sounds;
+    // Why the last sound could not be added or played. Empty when it could.
+    in property <string> sound-status;
+    // The file dialog is up, and a second one must not be.
+    in property <bool> sound-busy;
+
+    callback language-picked(code: string);
+    callback sound-enabled-toggled(v: bool);
+    callback sound-only-me-toggled(v: bool);
+    callback sound-volume-changed(v: float);
+    callback sound-picked(id: string);
+    callback sound-removed(id: string);
+    callback sound-test();
+    callback sound-add();
+
     // --- Updates (see src/update.rs) ---
     in property <string> app-version;
     // The one line that says where the updater has got to: what it found,
@@ -68,11 +90,23 @@ export component SettingsTab inherits ScrollView {
         spacing: Metrics.gap-md;
         alignment: start;
 
-        Text { text: "Profile"; font-size: 16px; font-weight: 700; color: Palette.foreground; }
+        // In both languages at once: whoever needs this switch is the one
+        // who cannot read the other.
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            alignment: start;
+            Text { text: "Language / Язык:"; color: Palette.foreground; vertical-alignment: center; }
+            M3SegmentedItem { text: "English"; selected: root.language == "en"; clicked => { root.language-picked("en"); } }
+            M3SegmentedItem { text: "Русский"; selected: root.language == "ru"; clicked => { root.language-picked("ru"); } }
+        }
+
+        Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
+
+        Text { text: @tr("Profile"); font-size: 16px; font-weight: 700; color: Palette.foreground; }
 
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            Text { text: "Nickname:"; color: Palette.foreground; vertical-alignment: center; }
+            Text { text: @tr("Nickname:"); color: Palette.foreground; vertical-alignment: center; }
             LineEdit {
                 horizontal-stretch: 1;
                 text <=> root.nickname;
@@ -80,17 +114,17 @@ export component SettingsTab inherits ScrollView {
             }
         }
 
-        Text { text: "Nickname color:"; color: Palette.foreground; }
+        Text { text: @tr("Nickname color:"); color: Palette.foreground; }
         ColorSwatchPicker { selected: root.nick-color; picked(c) => { root.nick-color-picked(c); } }
 
         Text {
-            text: "Note: OOC messages are always shown in blue.";
+            text: @tr("Note: OOC messages are always shown in blue.");
             font-size: 10.5px;
             color: Palette.foreground.with-alpha(0.6);
             wrap: word-wrap;
         }
         Text {
-            text: "Markdown: -# small text, $$big text$$, *italic*, **bold**, __underline__, ~~strikethrough~~, `code`";
+            text: @tr("Markdown: -# small text, $$big text$$, *italic*, **bold**, __underline__, ~~strikethrough~~, `code`");
             font-size: 10.5px;
             color: Palette.foreground.with-alpha(0.6);
             wrap: word-wrap;
@@ -98,10 +132,10 @@ export component SettingsTab inherits ScrollView {
 
         Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
 
-        Text { text: "Appearance"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
+        Text { text: @tr("Appearance"); font-size: 14px; font-weight: 700; color: Palette.foreground; }
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            Text { text: "Window opacity:"; color: Palette.foreground; vertical-alignment: center; }
+            Text { text: @tr("Window opacity:"); color: Palette.foreground; vertical-alignment: center; }
             Slider {
                 horizontal-stretch: 1;
                 minimum: 10;
@@ -110,12 +144,12 @@ export component SettingsTab inherits ScrollView {
                 changed(v) => { root.opacity-changed(v / 100); }
             }
         }
-        Text { text: "Background color:"; color: Palette.foreground; }
+        Text { text: @tr("Background color:"); color: Palette.foreground; }
         ColorSwatchPicker { selected: root.bg-color; picked(c) => { root.bg-color-picked(c); } }
 
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            Text { text: "Message text size:"; color: Palette.foreground; vertical-alignment: center; }
+            Text { text: @tr("Message text size:"); color: Palette.foreground; vertical-alignment: center; }
             Slider {
                 horizontal-stretch: 1;
                 minimum: 10;
@@ -127,29 +161,29 @@ export component SettingsTab inherits ScrollView {
 
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            Text { text: "Hide timestamps (only for you):"; color: Palette.foreground; vertical-alignment: center; }
+            Text { text: @tr("Hide timestamps (only for you):"); color: Palette.foreground; vertical-alignment: center; }
             Switch { checked: root.hide-timestamps; toggled => { root.hide-timestamps-toggled(self.checked); } }
         }
 
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            Text { text: "Dark theme:"; color: Palette.foreground; vertical-alignment: center; }
+            Text { text: @tr("Dark theme:"); color: Palette.foreground; vertical-alignment: center; }
             Switch { checked: root.dark-theme; toggled => { root.dark-theme-toggled(self.checked); } }
         }
 
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            Text { text: "Always on top:"; color: Palette.foreground; vertical-alignment: center; }
+            Text { text: @tr("Always on top:"); color: Palette.foreground; vertical-alignment: center; }
             Switch { checked: root.always-on-top; toggled => { root.always-on-top-toggled(self.checked); } }
         }
 
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            Text { text: "X11 overlay mode (restart to apply):"; color: Palette.foreground; vertical-alignment: center; }
+            Text { text: @tr("X11 overlay mode (restart to apply):"); color: Palette.foreground; vertical-alignment: center; }
             Switch { checked: root.x11-overlay-mode; toggled => { root.x11-mode-toggled(self.checked); } }
         }
         Text {
-            text: "Wayland has no 'keep above other windows' protocol, so the switch above does nothing for a native Wayland window. X11 overlay mode runs the window through XWayland, where staying on top - and the system-wide hotkey - actually work. Turn it off only if you prefer a native Wayland window; then set it up yourself in System Settings > Window Management > Window Rules, matching window class 'p2p-chat' with the property 'Keep above other windows'. Either way, a game in true fullscreen covers everything while it is the active window - use windowed or borderless mode for an overlay.";
+            text: @tr("Wayland has no 'keep above other windows' protocol, so the switch above does nothing for a native Wayland window. X11 overlay mode runs the window through XWayland, where staying on top - and the system-wide hotkey - actually work. Turn it off only if you prefer a native Wayland window; then set it up yourself in System Settings > Window Management > Window Rules, matching window class 'p2p-chat' with the property 'Keep above other windows'. Either way, a game in true fullscreen covers everything while it is the active window - use windowed or borderless mode for an overlay.");
             font-size: 9.5px;
             color: Palette.foreground.with-alpha(0.5);
             wrap: word-wrap;
@@ -157,11 +191,100 @@ export component SettingsTab inherits ScrollView {
 
         Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
 
-        Text { text: "Identity (Peer ID)"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
+        // --- Ping sounds (see src/sound.rs) ---
+        Text { text: @tr("Ping sounds"); font-size: 14px; font-weight: 700; color: Palette.foreground; }
+
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            Text { text: "My Peer ID:"; color: Palette.foreground; vertical-alignment: center; }
-            Button { text: "Copy ID"; clicked => { root.copy-peer-id(); } }
+            Text { text: @tr("Play a sound when somebody is pinged:"); color: Palette.foreground; vertical-alignment: center; }
+            Switch { checked: root.sound-enabled; toggled => { root.sound-enabled-toggled(self.checked); } }
+        }
+
+        if root.sound-enabled: HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: @tr("Only when it is me:"); color: Palette.foreground; vertical-alignment: center; }
+            Switch { checked: root.sound-only-me; toggled => { root.sound-only-me-toggled(self.checked); } }
+        }
+
+        if root.sound-enabled: HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: @tr("Volume:"); color: Palette.foreground; vertical-alignment: center; }
+            Slider {
+                horizontal-stretch: 1;
+                minimum: 0;
+                maximum: 100;
+                value: root.sound-volume * 100;
+                changed(v) => { root.sound-volume-changed(v / 100); }
+            }
+            Text {
+                text: round(root.sound-volume * 100) + "%";
+                width: 38px;
+                color: Palette.foreground.with-alpha(0.7);
+                font-size: 11.5px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.sound-enabled: VerticalLayout {
+            spacing: Metrics.gap-xs;
+            for s in root.sounds: HorizontalLayout {
+                spacing: Metrics.gap-sm;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    min-height: 28px;
+                    border-radius: Metrics.radius-sm;
+                    background: s.selected ? Palette.accent-background.with-alpha(0.25)
+                        : (pick.has-hover ? Palette.border.with-alpha(0.14) : transparent);
+                    Text {
+                        x: Metrics.gap-sm;
+                        width: parent.width - 2 * Metrics.gap-sm;
+                        height: 100%;
+                        text: (s.selected ? "● " : "○ ") + s.name;
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    pick := TouchArea { clicked => { root.sound-picked(s.id); } }
+                }
+                // Only the user's own can go; the three that came with the
+                // app are part of it.
+                if !s.builtin: Button { text: @tr("Delete"); clicked => { root.sound-removed(s.id); } }
+            }
+        }
+
+        if root.sound-enabled: HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            alignment: start;
+            Button { text: @tr("Test"); primary: true; clicked => { root.sound-test(); } }
+            Button {
+                text: root.sound-busy ? @tr("Choosing a file...") : @tr("Add a sound...");
+                enabled: !root.sound-busy;
+                clicked => { root.sound-add(); }
+            }
+        }
+
+        if root.sound-enabled && root.sound-status != "": Text {
+            text: root.sound-status;
+            font-size: 10.5px;
+            color: AppPalette.danger;
+            wrap: word-wrap;
+        }
+
+        if root.sound-enabled: Text {
+            text: @tr("WAV, MP3, OGG or FLAC, up to 20 MB; the first 10 seconds are played. Your own messages make no sound.");
+            font-size: 10.5px;
+            color: Palette.foreground.with-alpha(0.6);
+            wrap: word-wrap;
+        }
+
+        Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
+
+        Text { text: @tr("Identity (Peer ID)"); font-size: 14px; font-weight: 700; color: Palette.foreground; }
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: @tr("My Peer ID:"); color: Palette.foreground; vertical-alignment: center; }
+            Button { text: @tr("Copy ID"); clicked => { root.copy-peer-id(); } }
         }
         Rectangle {
             height: 40px;
@@ -178,23 +301,23 @@ export component SettingsTab inherits ScrollView {
             }
         }
 
-        Text { text: "Change Peer ID (custom seed or hex key, 1/minute):"; font-size: 10.5px; color: Palette.foreground.with-alpha(0.7); wrap: word-wrap; }
+        Text { text: @tr("Change Peer ID (custom seed or hex key, 1/minute):"); font-size: 10.5px; color: Palette.foreground.with-alpha(0.7); wrap: word-wrap; }
         HorizontalLayout {
             spacing: Metrics.gap-sm;
             LineEdit {
                 horizontal-stretch: 1;
-                placeholder-text: "Any text seed...";
+                placeholder-text: @tr("Any text seed...");
                 text <=> root.peer-seed;
             }
-            Button { text: "Apply"; clicked => { root.apply-seed(); } }
-            Button { text: "Random"; clicked => { root.random-seed(); } }
+            Button { text: @tr("Apply"); clicked => { root.apply-seed(); } }
+            Button { text: @tr("Random"); clicked => { root.random-seed(); } }
         }
 
         Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
 
-        Text { text: "Keybind"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
+        Text { text: @tr("Keybind"); font-size: 14px; font-weight: 700; color: Palette.foreground; }
         Text {
-            text: "Global hotkey: jumps to this window and starts typing a message, even while another app (e.g. your browser) is focused.";
+            text: @tr("Global hotkey: jumps to this window and starts typing a message, even while another app (e.g. your browser) is focused.");
             font-size: 10.5px;
             color: Palette.foreground.with-alpha(0.7);
             wrap: word-wrap;
@@ -215,8 +338,8 @@ export component SettingsTab inherits ScrollView {
 
                 Text {
                     text: root.recording
-                        ? "Press the keys you want..."
-                        : (root.hotkey-bind == "" ? "No bind set - click to record" : root.hotkey-bind);
+                        ? @tr("Press the keys you want...")
+                        : (root.hotkey-bind == "" ? @tr("No bind set - click to record") : root.hotkey-bind);
                     color: root.recording
                         ? Palette.accent-background
                         : Palette.foreground.with-alpha(root.hotkey-bind == "" ? 0.5 : 1.0);
@@ -289,7 +412,7 @@ export component SettingsTab inherits ScrollView {
             }
 
             Button {
-                text: root.recording ? "Cancel" : "Record";
+                text: root.recording ? @tr("Cancel") : @tr("Record");
                 clicked => {
                     if (root.recording) {
                         root.recording = false;
@@ -300,7 +423,7 @@ export component SettingsTab inherits ScrollView {
                     }
                 }
             }
-            Button { text: "Clear"; clicked => { root.hotkey-cleared(); } }
+            Button { text: @tr("Clear"); clicked => { root.hotkey-cleared(); } }
         }
 
         if root.hotkey-status != "": Text {
@@ -310,7 +433,7 @@ export component SettingsTab inherits ScrollView {
             wrap: word-wrap;
         }
         Text {
-            text: "On KDE the bind is registered with the desktop's own shortcut service, so it works while any application is focused - it also shows up in System Settings > Shortcuts as 'CDB Chat'. Elsewhere the app grabs the key itself (Windows, X11); inside a Wayland session that only fires while an X11 window is focused, so there bind a desktop shortcut to 'p2p-chat --focus' instead - it raises this window, and starts the app if it isn't running.";
+            text: @tr("On KDE the bind is registered with the desktop's own shortcut service, so it works while any application is focused - it also shows up in System Settings > Shortcuts as 'CDB Chat'. Elsewhere the app grabs the key itself (Windows, X11); inside a Wayland session that only fires while an X11 window is focused, so there bind a desktop shortcut to 'p2p-chat --focus' instead - it raises this window, and starts the app if it isn't running.");
             font-size: 9.5px;
             color: Palette.foreground.with-alpha(0.5);
             wrap: word-wrap;
@@ -319,18 +442,18 @@ export component SettingsTab inherits ScrollView {
         Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
 
         // --- Updates (see src/update.rs) ---
-        Text { text: "Updates"; font-size: 14px; font-weight: 700; color: Palette.foreground; }
+        Text { text: @tr("Updates"); font-size: 14px; font-weight: 700; color: Palette.foreground; }
 
         HorizontalLayout {
             spacing: Metrics.gap-sm;
             Text {
-                text: "This build: " + root.app-version;
+                text: @tr("This build: {}", root.app-version);
                 color: Palette.foreground;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
             Button {
-                text: root.update-busy ? "Checking..." : "Check now";
+                text: root.update-busy ? @tr("Checking...") : @tr("Check now");
                 enabled: !root.update-busy;
                 clicked => { root.check-update(); }
             }
@@ -348,13 +471,13 @@ export component SettingsTab inherits ScrollView {
         if root.update-available && !root.update-ready: HorizontalLayout {
             spacing: Metrics.gap-sm;
             Button {
-                text: "Install " + root.update-version;
+                text: @tr("Install {}", root.update-version);
                 primary: true;
                 enabled: !root.update-busy;
                 clicked => { root.install-update(); }
             }
             Button {
-                text: "Copy link";
+                text: @tr("Copy link");
                 clicked => { root.copy-release-link(); }
             }
         }
@@ -362,14 +485,14 @@ export component SettingsTab inherits ScrollView {
         if root.update-ready: HorizontalLayout {
             spacing: Metrics.gap-sm;
             Text {
-                text: root.update-version + " is in place - restart to run it.";
+                text: @tr("{} is in place - restart to run it.", root.update-version);
                 color: Palette.foreground;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
                 wrap: word-wrap;
             }
             Button {
-                text: "Restart now";
+                text: @tr("Restart now");
                 primary: true;
                 clicked => { root.restart-now(); }
             }
@@ -377,24 +500,24 @@ export component SettingsTab inherits ScrollView {
 
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            Text { text: "Check for updates at startup:"; color: Palette.foreground; vertical-alignment: center; }
+            Text { text: @tr("Check for updates at startup:"); color: Palette.foreground; vertical-alignment: center; }
             Switch { checked: root.auto-update-check; toggled => { root.auto-update-check-toggled(self.checked); } }
         }
 
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            Text { text: "Install them without asking:"; color: Palette.foreground; vertical-alignment: center; }
+            Text { text: @tr("Install them without asking:"); color: Palette.foreground; vertical-alignment: center; }
             Switch { checked: root.auto-update-install; toggled => { root.auto-update-install-toggled(self.checked); } }
         }
 
         HorizontalLayout {
             spacing: Metrics.gap-sm;
-            Text { text: "Offer release candidates:"; color: Palette.foreground; vertical-alignment: center; }
+            Text { text: @tr("Offer release candidates:"); color: Palette.foreground; vertical-alignment: center; }
             Switch { checked: root.update-prerelease; toggled => { root.update-prerelease-toggled(self.checked); } }
         }
 
         Text {
-            text: "Updates come from the project's GitHub releases, and only a build signed with the root key is ever installed - the signature is checked against the key compiled into this copy, so a file served from anywhere else, by any account, is either the root's or refused. The running file is replaced in place; nothing is replaced until the download has been checked, and the new build runs from the next start. A copy installed somewhere read-only (a /nix/store path, /usr/bin) cannot replace itself: use 'Copy link' and install it by hand.";
+            text: @tr("Updates come from the project's GitHub releases, and only a build signed with the root key is ever installed - the signature is checked against the key compiled into this copy, so a file served from anywhere else, by any account, is either the root's or refused. The running file is replaced in place; nothing is replaced until the download has been checked, and the new build runs from the next start. A copy installed somewhere read-only (a /nix/store path, /usr/bin) cannot replace itself: use 'Copy link' and install it by hand.");
             font-size: 9.5px;
             color: Palette.foreground.with-alpha(0.5);
             wrap: word-wrap;

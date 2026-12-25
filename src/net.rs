@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use data_encoding::{BASE32_NOPAD, HEXLOWER, HEXLOWER_PERMISSIVE};
 use futures_lite::StreamExt;
 use iroh::discovery::pkarr::{PkarrPublisher, PkarrResolver};
@@ -549,19 +549,20 @@ impl Ticket {
     fn decode(input: &str) -> Result<Self> {
         let trimmed = input.trim();
         if trimmed.len() > MAX_TICKET_CHARS {
-            bail!("Invite ticket is implausibly long");
+            bail_tr!("Invite ticket is implausibly long", "слишком длинный код приглашения");
         }
         let raw = trimmed.strip_prefix(TICKET_PREFIX).unwrap_or(trimmed);
         let bytes = BASE32_NOPAD
             .decode(raw.to_ascii_uppercase().as_bytes())
-            .context("Invalid invite ticket encoding")?;
+            .context(tr!("Invalid invite ticket encoding", "код приглашения повреждён"))?;
         let mut ticket: Self =
-            serde_json::from_slice(&bytes).context("Invalid invite ticket payload")?;
+            serde_json::from_slice(&bytes).context(tr!("Invalid invite ticket payload", "неверное содержимое кода приглашения"))?;
         ticket.room = normalize_room(&ticket.room);
         // A ticket is attacker-supplied: cap what it can make us dial.
         ticket.peers.truncate(MAX_TICKET_PEERS);
         if ticket.topic != topic_id_from_room(&ticket.room) {
-            bail!("Invite ticket's topic does not match its room");
+            bail_tr!("Invite ticket's topic does not match its room",
+                "код приглашения не соответствует своей группе");
         }
         Ok(ticket)
     }
@@ -867,7 +868,7 @@ fn encode_message_at(
     };
     let bytes = serde_json::to_vec(&envelope)?;
     if bytes.len() > MAX_GOSSIP_MESSAGE_SIZE {
-        bail!("Message is too large to send");
+        bail_tr!("Message is too large to send", "сообщение слишком большое");
     }
     Ok(bytes)
 }
@@ -1950,8 +1951,8 @@ pub fn start_network(
         {
             Ok(rt) => rt,
             Err(err) => {
-                let _ = evt_tx.send(NetEvent::SystemMessage(format!(
-                    "Failed to start async runtime: {err}"
+                let _ = evt_tx.send(NetEvent::SystemMessage(tr!(
+                    "Failed to start async runtime: {err}", "Не удалось запустить сетевую часть: {err}"
                 )));
                 notify();
                 return;
@@ -2191,7 +2192,7 @@ async fn network_loop(
         revoked: HashSet::new(),
     };
 
-    publish_status(&evt_tx, &notify, &mut session, false, "CONNECTING...");
+    publish_status(&evt_tx, &notify, &mut session, false, &tr!("CONNECTING...", "ПОДКЛЮЧЕНИЕ..."));
     start_session(
         &evt_tx,
         &notify,
@@ -2258,7 +2259,7 @@ async fn network_loop(
                     emit(
                         &evt_tx,
                         &notify,
-                        NetEvent::SystemMessage("Reconnecting to the room...".into()),
+                        NetEvent::SystemMessage(tr!("Reconnecting to the room...", "Переподключаемся к группе...").into()),
                     );
                 }
             }
@@ -2282,15 +2283,16 @@ async fn network_loop(
                             emit(
                                 &evt_tx,
                                 &notify,
-                                NetEvent::SystemMessage(format!("{label} left the room")),
+                                NetEvent::SystemMessage(tr!("{label} left the room", "{label} выходит из группы")),
                             );
                         }
                     }
                     n => emit(
                         &evt_tx,
                         &notify,
-                        NetEvent::SystemMessage(format!(
-                            "Lost contact with {n} peers - reconnecting..."
+                        NetEvent::SystemMessage(tr!(
+                            "Lost contact with {n} peers - reconnecting...",
+                                "Пропала связь с участниками ({n}), переподключаемся..."
                         )),
                     ),
                 }
@@ -2514,9 +2516,10 @@ async fn run_repairs(
     for (author, count) in session.delivery.abandon_stale(now) {
         let label = session.peers.label(&author);
         let notice = if count == 1 {
-            format!("A message from {label} never arrived.")
+            tr!("A message from {label} never arrived.", "Сообщение от {label} не дошло.")
         } else {
-            format!("{count} messages from {label} never arrived.")
+            tr!("{count} messages from {label} never arrived.",
+                "Не дошли сообщения от {label}: {count}.")
         };
         emit(evt_tx, notify, NetEvent::SystemMessage(notice));
     }
@@ -2695,11 +2698,11 @@ async fn start_session(
             refresh_status(evt_tx, notify, session);
         }
         Err(err) => {
-            publish_status(evt_tx, notify, session, false, "OFFLINE");
+            publish_status(evt_tx, notify, session, false, &tr!("OFFLINE", "НЕ В СЕТИ"));
             emit(
                 evt_tx,
                 notify,
-                NetEvent::SystemMessage(format!("Network init error: {err}")),
+                NetEvent::SystemMessage(tr!("Network init error: {err}", "Ошибка запуска сети: {err}")),
             );
         }
     }
@@ -2734,11 +2737,11 @@ async fn handle_command(
                 emit(
                     evt_tx,
                     notify,
-                    NetEvent::SystemMessage("Could not apply that identity key.".into()),
+                    NetEvent::SystemMessage(tr!("Could not apply that identity key.", "Не удалось применить этот ключ.").into()),
                 );
                 return;
             };
-            publish_status(evt_tx, notify, session, false, "SWITCHING ID...");
+            publish_status(evt_tx, notify, session, false, &tr!("SWITCHING ID...", "СМЕНА ID..."));
             announce(session, secret_key, Reach::Leaving).await;
             shutdown_session(session).await;
             *secret_key = key.clone();
@@ -2764,7 +2767,8 @@ async fn handle_command(
                     evt_tx,
                     notify,
                     NetEvent::SystemMessage(
-                        "Your administrator appointment was made out to your previous                          Peer ID, so it no longer applies."
+                        tr!("Your administrator appointment was made out to your previous                          Peer ID, so it no longer applies.",
+                            "Вы были назначены администратором под прежним Peer ID, это назначение больше не действует.")
                             .into(),
                     ),
                 );
@@ -2781,7 +2785,7 @@ async fn handle_command(
             // of the group they are in.
             let Some(room) = room_or_none(Some(&room)) else { return };
             if session.node.is_none() {
-                emit(evt_tx, notify, NetEvent::SystemMessage("Node is offline".into()));
+                emit(evt_tx, notify, NetEvent::SystemMessage(tr!("Node is offline", "Нет подключения к сети").into()));
                 return;
             }
             if session
@@ -2819,7 +2823,8 @@ async fn handle_command(
                     evt_tx,
                     notify,
                     NetEvent::SystemMessage(
-                        "You are timed out - the message was not sent.".into(),
+                        tr!("You are timed out - the message was not sent.",
+                            "У вас тайм-аут, сообщение не отправлено.").into(),
                     ),
                 );
                 return;
@@ -2829,7 +2834,8 @@ async fn handle_command(
                     evt_tx,
                     notify,
                     NetEvent::SystemMessage(
-                        "You are not in a group - the message was not sent.".into(),
+                        tr!("You are not in a group - the message was not sent.",
+                            "Вы не в группе, сообщение не отправлено.").into(),
                     ),
                 );
                 return;
@@ -2853,14 +2859,14 @@ async fn handle_command(
                         emit(
                             evt_tx,
                             notify,
-                            NetEvent::SystemMessage(format!("Broadcast error: {err}")),
+                            NetEvent::SystemMessage(tr!("Broadcast error: {err}", "Ошибка отправки: {err}")),
                         );
                     }
                 }
                 Err(err) => emit(
                     evt_tx,
                     notify,
-                    NetEvent::SystemMessage(format!("Could not send: {err}")),
+                    NetEvent::SystemMessage(tr!("Could not send: {err}", "Не удалось отправить: {err}")),
                 ),
             }
         }
@@ -2934,7 +2940,8 @@ async fn send_admin_order(
         emit(
             evt_tx,
             notify,
-            NetEvent::SystemMessage("You are not in a group - the order was not given.".into()),
+            NetEvent::SystemMessage(tr!("You are not in a group - the order was not given.",
+                "Вы не в группе, команда не отправлена.").into()),
         );
         return;
     };
@@ -2967,7 +2974,8 @@ async fn send_admin_order(
                     evt_tx,
                     notify,
                     NetEvent::SystemMessage(
-                        "You are not an administrator - the order was not given.".into(),
+                        tr!("You are not an administrator - the order was not given.",
+                            "Вы не администратор, команда не отправлена.").into(),
                     ),
                 );
                 return;
@@ -2977,7 +2985,8 @@ async fn send_admin_order(
                     evt_tx,
                     notify,
                     NetEvent::SystemMessage(
-                        "Only the root administrator can appoint or remove administrators."
+                        tr!("Only the root administrator can appoint or remove administrators.",
+                            "Назначать и снимать администраторов может только главный администратор (root).")
                             .into(),
                     ),
                 );
@@ -3009,7 +3018,7 @@ async fn send_admin_order(
                 emit(
                     evt_tx,
                     notify,
-                    NetEvent::SystemMessage(format!("The order was not sent: {err}")),
+                    NetEvent::SystemMessage(tr!("The order was not sent: {err}", "Команда не отправлена: {err}")),
                 );
                 return;
             }
@@ -3018,7 +3027,7 @@ async fn send_admin_order(
             emit(
                 evt_tx,
                 notify,
-                NetEvent::SystemMessage(format!("The order was not sent: {err}")),
+                NetEvent::SystemMessage(tr!("The order was not sent: {err}", "Команда не отправлена: {err}")),
             );
             return;
         }
@@ -3170,7 +3179,7 @@ async fn handle_connect_target(
         return;
     }
     let Some(node) = session.node.as_ref() else {
-        emit(evt_tx, notify, NetEvent::SystemMessage("Node is offline".into()));
+        emit(evt_tx, notify, NetEvent::SystemMessage(tr!("Node is offline", "Нет подключения к сети").into()));
         return;
     };
     let endpoint = node.endpoint.clone();
@@ -3202,7 +3211,7 @@ async fn handle_connect_target(
                 emit(
                     evt_tx,
                     notify,
-                    NetEvent::SystemMessage(format!("Already in room '{}'.", ticket.room)),
+                    NetEvent::SystemMessage(tr!("Already in room '{}'.", "Вы уже в группе «{}».", ticket.room)),
                 );
                 run_bootstrap(session);
                 return;
@@ -3212,8 +3221,8 @@ async fn handle_connect_target(
             emit(
                 evt_tx,
                 notify,
-                NetEvent::SystemMessage(format!(
-                    "Joined room '{}' via invite ticket.",
+                NetEvent::SystemMessage(tr!(
+                    "Joined room '{}' via invite ticket.", "Вы вошли в группу «{}» по приглашению.",
                     ticket.room
                 )),
             );
@@ -3224,7 +3233,7 @@ async fn handle_connect_target(
                     emit(
                         evt_tx,
                         notify,
-                        NetEvent::SystemMessage("That is your own Peer ID.".into()),
+                        NetEvent::SystemMessage(tr!("That is your own Peer ID.", "Это ваш собственный Peer ID.").into()),
                     );
                     return;
                 }
@@ -3235,8 +3244,9 @@ async fn handle_connect_target(
                         evt_tx,
                         notify,
                         NetEvent::SystemMessage(
-                            "Join a group first, or paste an invite code instead - a Peer ID \
-                             on its own does not say which group to meet in."
+                            tr!("Join a group first, or paste an invite code instead - a Peer ID \
+                             on its own does not say which group to meet in.",
+                                "Сначала войдите в группу или вставьте код приглашения: по одному Peer ID непонятно, в какой группе встречаться.")
                                 .into(),
                         ),
                     );
@@ -3246,23 +3256,24 @@ async fn handle_connect_target(
                     Ok(()) => emit(
                         evt_tx,
                         notify,
-                        NetEvent::SystemMessage(format!(
-                            "Connecting to peer {}...",
+                        NetEvent::SystemMessage(tr!(
+                            "Connecting to peer {}...", "Подключаемся к {}...",
                             short_id(&peer_id.to_string())
                         )),
                     ),
                     Err(err) => emit(
                         evt_tx,
                         notify,
-                        NetEvent::SystemMessage(format!("Connect error: {err}")),
+                        NetEvent::SystemMessage(tr!("Connect error: {err}", "Ошибка подключения: {err}")),
                     ),
                 }
             }
             Err(_) => emit(
                 evt_tx,
                 notify,
-                NetEvent::SystemMessage(format!(
-                    "Not a Peer ID or invite ticket ({ticket_err}). Paste a NodeId or a p2pchat:... code."
+                NetEvent::SystemMessage(tr!(
+                    "Not a Peer ID or invite ticket ({ticket_err}). Paste a NodeId or a p2pchat:... code.",
+                        "Это не Peer ID и не приглашение ({ticket_err}). Вставьте NodeId или код вида p2pchat:..."
                 )),
             ),
         },
@@ -3342,7 +3353,7 @@ async fn handle_gossip(
                         emit(
                             evt_tx,
                             notify,
-                            NetEvent::SystemMessage(format!("{label} joined the room")),
+                            NetEvent::SystemMessage(tr!("{label} joined the room", "{label} теперь в группе")),
                         );
                     }
                     // Somebody just arrived and asked who is here. Answer,
@@ -3360,7 +3371,7 @@ async fn handle_gossip(
                         emit(
                             evt_tx,
                             notify,
-                            NetEvent::SystemMessage(format!("{label} left the room")),
+                            NetEvent::SystemMessage(tr!("{label} left the room", "{label} выходит из группы")),
                         );
                     }
                 }
@@ -3446,7 +3457,7 @@ async fn handle_gossip(
             emit(
                 evt_tx,
                 notify,
-                NetEvent::SystemMessage("Busy room - some messages were skipped.".into()),
+                NetEvent::SystemMessage(tr!("Busy room - some messages were skipped.", "В группе слишком много сообщений, часть пропущена.").into()),
             );
         }
     }
@@ -3456,9 +3467,9 @@ async fn handle_gossip(
 fn approx_offset(millis: u64) -> String {
     let secs = millis / 1000;
     match secs {
-        0..=90 => format!("{secs} seconds"),
-        91..=5400 => format!("{} minutes", (secs + 30) / 60),
-        _ => format!("{} hours", (secs + 1800) / 3600),
+        0..=90 => tr!("{secs} seconds", "{secs} с"),
+        91..=5400 => tr!("{} minutes", "{} мин", (secs + 30) / 60),
+        _ => tr!("{} hours", "{} ч", (secs + 1800) / 3600),
     }
 }
 
@@ -3490,10 +3501,11 @@ fn report_rejection(
             emit(
                 evt_tx,
                 notify,
-                NetEvent::SystemMessage(format!(
+                NetEvent::SystemMessage(tr!(
                     "Someone in this room runs a different version of the app \
                      (theirs speaks protocol v{theirs}, this one v{PROTOCOL_VERSION}). \
-                     You cannot see each other's messages until you both update."
+                     You cannot see each other's messages until you both update.",
+                        "У кого-то в группе другая версия приложения (у них протокол v{theirs}, у вас v{PROTOCOL_VERSION}). Вы не увидите сообщения друг друга, пока оба не обновитесь."
                 )),
             );
         }
@@ -3505,11 +3517,12 @@ fn report_rejection(
             emit(
                 evt_tx,
                 notify,
-                NetEvent::SystemMessage(format!(
+                NetEvent::SystemMessage(tr!(
                     "Ignoring messages from this room: their timestamps are about {} \
                      away from this computer's clock. Check the system date, time and \
                      time zone - until the clock is right, nothing you send will be \
                      accepted either.",
+                        "Сообщения из группы не принимаются: их время расходится с часами этого компьютера (примерно {}). Проверьте дату, время и часовой пояс: пока часы неверны, ваши сообщения тоже не примут.",
                     approx_offset(millis)
                 )),
             );
@@ -3553,14 +3566,14 @@ fn publish_status(
 /// relay entirely - still claimed to be online.
 fn refresh_status(evt_tx: &mpsc::Sender<NetEvent>, notify: &Notify, session: &mut Session) {
     let Some(node) = session.node.as_ref() else {
-        publish_status(evt_tx, notify, session, false, "OFFLINE");
+        publish_status(evt_tx, notify, session, false, &tr!("OFFLINE", "НЕ В СЕТИ"));
         return;
     };
     // In no group there is nothing to be connected *to*: peer counts and the
     // relay are beside the point until one is joined, and saying "WAITING FOR
     // PEERS" would promise peers that are never coming.
     if session.topic.is_none() {
-        publish_status(evt_tx, notify, session, false, "NO GROUP");
+        publish_status(evt_tx, notify, session, false, &tr!("NO GROUP", "НЕТ ГРУППЫ"));
         return;
     }
     let has_relay = node.endpoint.home_relay().get().ok().flatten().is_some();
@@ -3583,18 +3596,19 @@ fn refresh_status(evt_tx: &mpsc::Sender<NetEvent>, notify: &Notify, session: &mu
             evt_tx,
             notify,
             NetEvent::SystemMessage(
-                "Still no connection to a relay server. A firewall, VPN or proxy on this \
+                tr!("Still no connection to a relay server. A firewall, VPN or proxy on this \
                  network is probably blocking it - the app needs outbound UDP, and falls \
-                 back to HTTPS on port 443."
+                 back to HTTPS on port 443.",
+                    "Всё ещё нет связи с relay-сервером. Скорее всего, его блокирует файрвол, VPN или прокси: приложению нужен исходящий UDP, а запасной путь — HTTPS на порту 443.")
                     .into(),
             ),
         );
     }
 
     let (online, text) = match (has_relay, neighbors) {
-        (false, 0) => (false, "CONNECTING...".to_string()),
-        (_, 0) => (false, "ONLINE - WAITING FOR PEERS".to_string()),
-        (_, n) => (true, format!("ONLINE - {known} PEER(S), {n} DIRECT")),
+        (false, 0) => (false, tr!("CONNECTING...", "ПОДКЛЮЧЕНИЕ...").to_string()),
+        (_, 0) => (false, tr!("ONLINE - WAITING FOR PEERS", "В СЕТИ - ЖДЁМ УЧАСТНИКОВ").to_string()),
+        (_, n) => (true, tr!("ONLINE - {known} PEER(S), {n} DIRECT", "В СЕТИ - УЧАСТНИКОВ: {known}, НАПРЯМУЮ: {n}")),
     };
     publish_status(evt_tx, notify, session, online, &text);
 }

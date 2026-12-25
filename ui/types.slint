@@ -112,3 +112,12 @@ export struct GrantChoice {
     name: string,
     seconds: int,
 }
+
+// One ping sound the Settings tab offers (see src/sound.rs).
+export struct SoundRow {
+    id: string,
+    name: string,
+    // Came with the app, and so cannot be deleted.
+    builtin: bool,
+    selected: bool,
+}

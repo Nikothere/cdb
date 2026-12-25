@@ -51,7 +51,7 @@ impl Backend for GrabBinds {
     }
 
     fn bind(&mut self, bind: Bind) -> Result<(), String> {
-        let mut hotkey = bind.to_global_hotkey().ok_or("this key can't be grabbed")?;
+        let mut hotkey = bind.to_global_hotkey().ok_or(tr!("this key can't be grabbed", "эту клавишу нельзя перехватить"))?;
         // Register as repeating: the backend otherwise re-arms the hotkey
         // only when it sees the matching key *release*, and raising our
         // window right after the press means that release is delivered

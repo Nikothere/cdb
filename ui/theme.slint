@@ -21,18 +21,18 @@ export global AppPalette {
 // the values are what tints every row that author wrote.
 export global AuthorMarks {
     out property <[MarkColor]> choices: [
-        { name: "Red", value: #e57373 },
-        { name: "Orange", value: #ffb74d },
-        { name: "Yellow", value: #ffd54f },
-        { name: "Green", value: #81c784 },
-        { name: "Teal", value: #4db6ac },
-        { name: "Cyan", value: #4dd0e1 },
-        { name: "Blue", value: #64b5f6 },
-        { name: "Indigo", value: #7986cb },
-        { name: "Purple", value: #ba68c8 },
-        { name: "Pink", value: #f06292 },
-        { name: "Brown", value: #a1887f },
-        { name: "Grey", value: #90a4ae },
+        { name: @tr("Red"), value: #e57373 },
+        { name: @tr("Orange"), value: #ffb74d },
+        { name: @tr("Yellow"), value: #ffd54f },
+        { name: @tr("Green"), value: #81c784 },
+        { name: @tr("Teal"), value: #4db6ac },
+        { name: @tr("Cyan"), value: #4dd0e1 },
+        { name: @tr("Blue"), value: #64b5f6 },
+        { name: @tr("Indigo"), value: #7986cb },
+        { name: @tr("Purple"), value: #ba68c8 },
+        { name: @tr("Pink"), value: #f06292 },
+        { name: @tr("Brown"), value: #a1887f },
+        { name: @tr("Grey"), value: #90a4ae },
     ];
 }
 
@@ -40,13 +40,13 @@ export global AuthorMarks {
 // seconds, which is how Rust spells an open-ended one.
 export global Timeouts {
     out property <[TimeoutChoice]> choices: [
-        { name: "1 minute", seconds: 60 },
-        { name: "5 minutes", seconds: 300 },
-        { name: "30 minutes", seconds: 1800 },
-        { name: "1 hour", seconds: 3600 },
-        { name: "5 hours", seconds: 18000 },
-        { name: "24 hours", seconds: 86400 },
-        { name: "Until lifted", seconds: 0 },
+        { name: @tr("1 minute"), seconds: 60 },
+        { name: @tr("5 minutes"), seconds: 300 },
+        { name: @tr("30 minutes"), seconds: 1800 },
+        { name: @tr("1 hour"), seconds: 3600 },
+        { name: @tr("5 hours"), seconds: 18000 },
+        { name: @tr("24 hours"), seconds: 86400 },
+        { name: @tr("Until lifted"), seconds: 0 },
     ];
 }
 
@@ -55,10 +55,10 @@ export global Timeouts {
 // simply not re-issuing it.
 export global Grants {
     out property <[GrantChoice]> choices: [
-        { name: "1 day", seconds: 86400 },
-        { name: "7 days", seconds: 604800 },
-        { name: "30 days", seconds: 2592000 },
-        { name: "Until revoked", seconds: 0 },
+        { name: @tr("1 day"), seconds: 86400 },
+        { name: @tr("7 days"), seconds: 604800 },
+        { name: @tr("30 days"), seconds: 2592000 },
+        { name: @tr("Until revoked"), seconds: 0 },
     ];
 }
 

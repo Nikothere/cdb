@@ -62,6 +62,29 @@ green tick, and the row it came from is ticked too. Anyone can type those
 markers by hand, so the tick says *this was sent as a log line* — not *this
 is a log line nobody touched*.
 
+## Ping sounds
+
+A sound is played when a message names somebody in the group with `@` — see
+**Settings → Ping sounds** for the switch, the volume, a **Test** button and
+*Only when it is me*. The user's own messages make no sound, and a new ping
+cuts off the one before it rather than queueing behind it.
+
+Three sounds come with the app (`sounds/`, compiled in). **Add a sound…**
+takes WAV, MP3, OGG or FLAC up to 20 MB, of which the first ten seconds are
+played; the file is copied into `sounds/` beside the config, so the original
+can go. On Linux the sound is handed to `pw-play`, `paplay` or `aplay`,
+whichever works first, instead of linking an audio library: a copy that
+updates itself must not start needing a library the machine does not have.
+
+## Language
+
+English or Russian, switched at the top of Settings while the app is running.
+Text in the `.slint` files goes through `@tr` and
+`lang/ru/LC_MESSAGES/p2p-chat.po` (a test fails if a line is missing there);
+text written by Rust goes through `tr!` in `src/i18n.rs`, both versions side by
+side. It is only what this client shows: nothing translated goes on the wire,
+so the two languages, and versions 1.6 to 1.7.1, talk to each other as before.
+
 ## Updating itself
 
 The Settings tab has an **Updates** section: which build this is, a **Check

@@ -102,6 +102,17 @@ pub struct Config {
     /// Whether release candidates count as updates. Off by default: a
     /// pre-release is published to be tried deliberately.
     pub update_prerelease: bool,
+    /// The interface language: `en` or `ru` (see `src/i18n.rs`).
+    pub language: String,
+    /// Whether a sound is played when somebody is pinged (see
+    /// `src/sound.rs`).
+    pub sound_enabled: bool,
+    /// Whether only pings naming this user are heard, rather than anybody's.
+    pub sound_only_me: bool,
+    /// How loud, from 0 to 1.
+    pub sound_volume: f32,
+    /// Which sound, by its id (see `sound::Sound`).
+    pub sound_id: String,
 }
 
 impl Default for Config {
@@ -137,6 +148,11 @@ impl Default for Config {
             auto_update_check: true,
             auto_update_install: false,
             update_prerelease: false,
+            language: crate::i18n::ENGLISH.into(),
+            sound_enabled: true,
+            sound_only_me: false,
+            sound_volume: 0.8,
+            sound_id: crate::sound::DEFAULT_ID.into(),
         }
     }
 }
@@ -153,6 +169,11 @@ fn config_path() -> PathBuf {
         return PathBuf::from(home).join(".config").join("p2p-chat").join("config.toml");
     }
     PathBuf::from("p2p-chat-config.toml")
+}
+
+/// The folder the config is in, which is also where added sounds go.
+pub fn config_dir() -> PathBuf {
+    config_path().parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
 /// Restricts a file holding private key material to its owner.
@@ -239,6 +260,9 @@ mod tests {
         // the updater is that those clients above all start checking.
         assert!(cfg.auto_update_check);
         assert!(!cfg.auto_update_install);
+        assert_eq!(cfg.language, "en");
+        assert!(cfg.sound_enabled);
+        assert_eq!(cfg.sound_id, crate::sound::DEFAULT_ID);
     }
 
     #[test]

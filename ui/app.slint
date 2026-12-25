@@ -1,6 +1,6 @@
 import { Palette, ScrollView, LineEdit, Button } from "std-widgets.slint";
 import { Metrics, M3IconButton, M3SegmentedItem, AppPalette } from "theme.slint";
-import { MessageRow, PeerRow, GroupRow, LogRow, RoleChoice } from "types.slint";
+import { MessageRow, PeerRow, GroupRow, LogRow, RoleChoice, SoundRow } from "types.slint";
 import { ChatTab } from "chat_tab.slint";
 import { GroupsTab } from "groups_tab.slint";
 import { SettingsTab } from "settings_tab.slint";
@@ -56,7 +56,7 @@ export component AppWindow inherits Window {
     in-out property <string> new-group-input;
     in-out property <string> invite-ticket;
     in-out property <string> connect-input;
-    in-out property <string> you-label: "You";
+    in-out property <string> you-label: @tr("You");
 
     in-out property <string> peer-id: "initializing...";
     in-out property <string> peer-seed;
@@ -79,7 +79,7 @@ export component AppWindow inherits Window {
     in-out property <string> admin-dialog-title;
     in-out property <string> admin-dialog-hint;
     in-out property <string> admin-dialog-placeholder;
-    in-out property <string> admin-dialog-confirm-text: "Apply";
+    in-out property <string> admin-dialog-confirm-text: @tr("Apply");
     in-out property <string> admin-dialog-input;
 
     // What the Logs tab shows, newest first, filled in from Rust
@@ -101,6 +101,15 @@ export component AppWindow inherits Window {
     in-out property <bool> auto-update-check: true;
     in-out property <bool> auto-update-install: false;
     in-out property <bool> update-prerelease: false;
+
+    // --- Language and ping sounds (see src/i18n.rs and src/sound.rs) ---
+    in-out property <string> language: "en";
+    in-out property <bool> sound-enabled: true;
+    in-out property <bool> sound-only-me: false;
+    in-out property <float> sound-volume: 0.8;
+    in-out property <[SoundRow]> sounds: [];
+    in-out property <string> sound-status;
+    in-out property <bool> sound-busy: false;
 
     in-out property <string> hotkey-bind: "Alt+C";
     in-out property <string> hotkey-status;
@@ -177,6 +186,14 @@ export component AppWindow inherits Window {
     callback auto-update-check-toggled(v: bool);
     callback auto-update-install-toggled(v: bool);
     callback update-prerelease-toggled(v: bool);
+    callback language-picked(code: string);
+    callback sound-enabled-toggled(v: bool);
+    callback sound-only-me-toggled(v: bool);
+    callback sound-volume-changed(v: float);
+    callback sound-picked(id: string);
+    callback sound-removed(id: string);
+    callback sound-test();
+    callback sound-add();
     callback close-window();
     callback minimize-window();
 
@@ -266,6 +283,16 @@ export component AppWindow inherits Window {
             move-area := WindowMoveArea {
                 width: 100%;
                 height: 100%;
+                // Which build this is, in the corner where it can be read
+                // off a screenshot.
+                Text {
+                    x: Metrics.gap-sm;
+                    text: "v" + root.app-version;
+                    color: Palette.foreground.with-alpha(0.55);
+                    font-size: 10.5px;
+                    vertical-alignment: center;
+                    height: 100%;
+                }
                 Text {
                     text: "CDB";
                     color: Palette.foreground.with-alpha(0.85);
@@ -295,15 +322,15 @@ export component AppWindow inherits Window {
                 padding: Metrics.gap-sm;
                 spacing: Metrics.gap-xs;
 
-                M3SegmentedItem { text: "Chat"; selected: root.active-tab == 0; clicked => { root.active-tab = 0; } }
-                M3SegmentedItem { text: "Groups"; selected: root.active-tab == 1; clicked => { root.active-tab = 1; } }
-                M3SegmentedItem { text: "Settings"; selected: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+                M3SegmentedItem { text: @tr("Chat"); selected: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+                M3SegmentedItem { text: @tr("Groups"); selected: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+                M3SegmentedItem { text: @tr("Settings"); selected: root.active-tab == 2; clicked => { root.active-tab = 2; } }
                 // The Logs tab is the Admin panel's other half, so it is
                 // there for everybody who has the panel - the root and the
                 // administrators it appointed - and for nobody else. Rust
                 // puts the user back on the Chat tab if an appointment runs
                 // out while they are looking at it.
-                if root.is-admin: M3SegmentedItem { text: "Logs"; selected: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+                if root.is-admin: M3SegmentedItem { text: @tr("Logs"); selected: root.active-tab == 3; clicked => { root.active-tab = 3; } }
 
                 Rectangle { horizontal-stretch: 1; }
 
@@ -457,6 +484,21 @@ export component AppWindow inherits Window {
                 random-seed => { root.random-seed(); }
                 hotkey-captured(t, c, a, s, m) => { return root.hotkey-captured(t, c, a, s, m); }
                 hotkey-cleared => { root.hotkey-cleared(); }
+                language: root.language;
+                sound-enabled: root.sound-enabled;
+                sound-only-me: root.sound-only-me;
+                sound-volume: root.sound-volume;
+                sounds: root.sounds;
+                sound-status: root.sound-status;
+                sound-busy: root.sound-busy;
+                language-picked(code) => { root.language-picked(code); }
+                sound-enabled-toggled(v) => { root.sound-enabled-toggled(v); }
+                sound-only-me-toggled(v) => { root.sound-only-me-toggled(v); }
+                sound-volume-changed(v) => { root.sound-volume-changed(v); }
+                sound-picked(id) => { root.sound-picked(id); }
+                sound-removed(id) => { root.sound-removed(id); }
+                sound-test => { root.sound-test(); }
+                sound-add => { root.sound-add(); }
                 app-version: root.app-version;
                 update-status: root.update-status;
                 update-busy: root.update-busy;
@@ -551,7 +593,7 @@ export component AppWindow inherits Window {
                     alignment: end;
 
                     Button {
-                        text: "Cancel";
+                        text: @tr("Cancel");
                         clicked => { root.close-admin-dialog(); }
                     }
 

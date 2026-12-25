@@ -31,11 +31,11 @@ component LogLine inherits Rectangle {
 
         Menu {
             MenuItem {
-                title: "Send to chat";
+                title: @tr("Send to chat");
                 activated => { root.send(); }
             }
             MenuItem {
-                title: "Copy";
+                title: @tr("Copy");
                 activated => { root.copy(); }
             }
         }
@@ -130,7 +130,7 @@ export component LogsTab inherits VerticalLayout {
         HorizontalLayout {
             spacing: Metrics.gap-sm;
             Text {
-                text: "Logs";
+                text: @tr("Logs");
                 font-size: 16px;
                 font-weight: 700;
                 color: Palette.foreground;
@@ -138,14 +138,14 @@ export component LogsTab inherits VerticalLayout {
                 horizontal-stretch: 1;
             }
             Button {
-                text: "Clear";
+                text: @tr("Clear");
                 enabled: root.logs.length > 0;
                 clicked => { root.clear-logs(); }
             }
         }
 
         Text {
-            text: "What this client has done and been told, newest first. Send a line with ↗ (or the right-click menu) and the whole group sees it in the code font, behind a green tick.";
+            text: @tr("What this client has done and been told, newest first. Send a line with ↗ (or the right-click menu) and the whole group sees it in the code font, behind a green tick.");
             font-size: 11px;
             color: Palette.foreground.with-alpha(0.65);
             wrap: word-wrap;
@@ -164,7 +164,7 @@ export component LogsTab inherits VerticalLayout {
             alignment: start;
 
             if root.logs.length == 0: Text {
-                text: "Nothing logged yet.";
+                text: @tr("Nothing logged yet.");
                 font-size: 11.5px;
                 color: Palette.foreground.with-alpha(0.5);
             }

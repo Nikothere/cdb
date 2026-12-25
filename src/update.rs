@@ -189,7 +189,8 @@ pub struct Update {
 impl Update {
     /// A one-line description for the chat and the Logs tab.
     pub fn summary(&self) -> String {
-        format!("version {} is available (you have {CURRENT_VERSION})", self.version)
+        tr!("version {} is available (you have {CURRENT_VERSION})",
+            "доступна версия {} (у вас {CURRENT_VERSION})", self.version)
     }
 
     /// The same, with what the release calls itself and the first line of
@@ -239,7 +240,7 @@ fn client(timeout: Duration) -> Result<reqwest::blocking::Client> {
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)
         .build()
-        .context("could not start an HTTPS client")
+        .context(tr!("could not start an HTTPS client", "не удалось запустить HTTPS-клиент"))
 }
 
 /// Turns one release into an [`Update`], or says why it is of no use here.
@@ -299,18 +300,18 @@ pub fn check(allow_prerelease: bool) -> Result<Option<Update>> {
         .get(&url)
         .header("Accept", "application/vnd.github+json")
         .send()
-        .context("could not reach GitHub")?;
+        .context(tr!("could not reach GitHub", "нет связи с GitHub"))?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         // A repository with no releases at all answers this way, and that is
         // not an error worth alarming anybody with.
         return Ok(None);
     }
-    let response = response.error_for_status().context("GitHub refused the request")?;
+    let response = response.error_for_status().context(tr!("GitHub refused the request", "GitHub отклонил запрос"))?;
 
     let releases: Vec<ApiRelease> = if allow_prerelease {
-        response.json().context("could not read GitHub's answer")?
+        response.json().context(tr!("could not read GitHub's answer", "не удалось прочитать ответ GitHub"))?
     } else {
-        vec![response.json().context("could not read GitHub's answer")?]
+        vec![response.json().context(tr!("could not read GitHub's answer", "не удалось прочитать ответ GitHub"))?]
     };
 
     // The newest usable one, rather than simply the first: the list comes
@@ -337,17 +338,19 @@ fn read_capped(
     // something rather than sitting at "12 MB so far".
     let expected = response.content_length().unwrap_or(size_hint);
     if expected > limit {
-        bail!("the file is {expected} bytes, which is more than this will download");
+        bail_tr!("the file is {expected} bytes, which is more than this will download",
+            "файл слишком большой: {expected} байт");
     }
     let mut out = Vec::with_capacity(expected.min(32 * 1024 * 1024) as usize);
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
-        let read = response.read(&mut chunk).context("the download stopped early")?;
+        let read = response.read(&mut chunk).context(tr!("the download stopped early", "скачивание прервалось"))?;
         if read == 0 {
             break;
         }
         if out.len() as u64 + read as u64 > limit {
-            bail!("the file is larger than this will download");
+            bail_tr!("the file is larger than this will download",
+                "файл больше допустимого размера");
         }
         out.extend_from_slice(&chunk[..read]);
         progress(out.len() as u64, expected);
@@ -362,9 +365,10 @@ fn read_capped(
 /// total expected (`0` when the server did not say).
 pub fn fetch(update: &Update, progress: impl FnMut(u64, u64)) -> Result<Vec<u8>> {
     let Some(signature_url) = update.signature_url.clone() else {
-        bail!(
+        bail_tr!(
             "release {} carries no signature, so it cannot be installed from here - \
              download it yourself from {}",
+                "у релиза {} нет подписи, установить его отсюда нельзя. Скачайте его сами: {}",
             update.tag,
             update.page_url
         );
@@ -376,37 +380,38 @@ pub fn fetch(update: &Update, progress: impl FnMut(u64, u64)) -> Result<Vec<u8>>
     let signature = client
         .get(&signature_url)
         .send()
-        .context("could not fetch the signature")?
+        .context(tr!("could not fetch the signature", "не удалось скачать подпись"))?
         .error_for_status()
-        .context("could not fetch the signature")?;
+        .context(tr!("could not fetch the signature", "не удалось скачать подпись"))?;
     let signature = read_capped(signature, MAX_SIGNATURE_BYTES, 0, |_, _| {})?;
     let signature = String::from_utf8(signature)
-        .context("the signature is not text")?
+        .context(tr!("the signature is not text", "файл подписи повреждён"))?
         .split_whitespace()
         .next()
         .unwrap_or_default()
         .to_string();
     if signature.is_empty() {
-        bail!("the signature file is empty");
+        bail_tr!("the signature file is empty", "файл подписи пуст");
     }
 
     let binary = client
         .get(&update.asset_url)
         .header("Accept", "application/octet-stream")
         .send()
-        .context("could not fetch the new build")?
+        .context(tr!("could not fetch the new build", "не удалось скачать новую версию"))?
         .error_for_status()
-        .context("could not fetch the new build")?;
+        .context(tr!("could not fetch the new build", "не удалось скачать новую версию"))?;
     let binary = read_capped(binary, MAX_BINARY_BYTES, update.asset_size, progress)?;
     if binary.is_empty() {
-        bail!("the downloaded file is empty");
+        bail_tr!("the downloaded file is empty", "скачанный файл пуст");
     }
 
     // The one check that matters. Everything above this line came off the
     // network and is worth nothing until here.
     if !admin::verify_release(&update.version.to_string(), &binary, &signature) {
-        bail!(
+        bail_tr!(
             "the signature on release {} is not the root's - nothing was installed",
+                "подпись релиза {} не принадлежит root, ничего не установлено",
             update.tag
         );
     }
@@ -415,7 +420,7 @@ pub fn fetch(update: &Update, progress: impl FnMut(u64, u64)) -> Result<Vec<u8>>
 
 /// Where the running binary lives, resolved through any symlink.
 fn current_exe() -> Result<PathBuf> {
-    std::env::current_exe().context("could not find out which file is running")
+    std::env::current_exe().context(tr!("could not find out which file is running", "не удалось определить, какой файл запущен"))
 }
 
 /// Whether this copy can replace itself at all, and why not when it cannot.
@@ -426,16 +431,17 @@ fn current_exe() -> Result<PathBuf> {
 /// thirty megabytes is a waste of somebody's connection.
 pub fn can_replace_self() -> Result<()> {
     let exe = current_exe()?;
-    let dir = exe.parent().context("the running file has no directory")?;
+    let dir = exe.parent().context(tr!("the running file has no directory", "не удалось определить папку приложения"))?;
     let probe = dir.join(format!(".p2p-chat-write-test-{}", std::process::id()));
     match std::fs::write(&probe, b"") {
         Ok(()) => {
             let _ = std::fs::remove_file(&probe);
             Ok(())
         }
-        Err(err) => bail!(
+        Err(err) => bail_tr!(
             "this copy cannot replace itself: {} is not writable ({err}). \
              Install the new build by hand instead.",
+                "эта копия не может обновить себя: нет прав на запись в {} ({err}). Установите новую версию вручную.",
             dir.display()
         ),
     }
@@ -469,13 +475,13 @@ pub fn install(binary: &[u8]) -> Result<PathBuf> {
 /// halfway is exercised by the tests on a file of their own, rather than
 /// only ever on the binary that is running.
 fn swap_into_place(exe: &Path, binary: &[u8]) -> Result<()> {
-    let dir = exe.parent().context("the running file has no directory")?;
+    let dir = exe.parent().context(tr!("the running file has no directory", "не удалось определить папку приложения"))?;
 
     // Written beside the binary, not in the temporary directory: the swap is
     // a rename, and a rename only works within one filesystem.
     let staged = dir.join(format!(".p2p-chat-update-{}", std::process::id()));
     std::fs::write(&staged, binary)
-        .with_context(|| format!("could not write {}", staged.display()))?;
+        .with_context(|| tr!("could not write {}", "не удалось записать {}", staged.display()))?;
     if let Err(err) = copy_mode(exe, &staged) {
         let _ = std::fs::remove_file(&staged);
         return Err(err);
@@ -490,14 +496,14 @@ fn swap_into_place(exe: &Path, binary: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&displaced);
         if let Err(err) = std::fs::rename(exe, &displaced) {
             let _ = std::fs::remove_file(&staged);
-            return Err(anyhow::Error::new(err).context("could not move the running build aside"));
+            return Err(anyhow::Error::new(err).context(tr!("could not move the running build aside", "не удалось убрать старую версию")));
         }
         if let Err(err) = std::fs::rename(&staged, exe) {
             // Put the old one back rather than leaving nothing at all where
             // the program used to be.
             let _ = std::fs::rename(&displaced, exe);
             let _ = std::fs::remove_file(&staged);
-            return Err(anyhow::Error::new(err).context("could not put the new build in place"));
+            return Err(anyhow::Error::new(err).context(tr!("could not put the new build in place", "не удалось поставить новую версию")));
         }
     }
 
@@ -507,7 +513,7 @@ fn swap_into_place(exe: &Path, binary: &[u8]) -> Result<()> {
         // on executing the inode it started from, which no longer has a name.
         if let Err(err) = std::fs::rename(&staged, exe) {
             let _ = std::fs::remove_file(&staged);
-            return Err(anyhow::Error::new(err).context("could not put the new build in place"));
+            return Err(anyhow::Error::new(err).context(tr!("could not put the new build in place", "не удалось поставить новую версию")));
         }
     }
 
@@ -522,7 +528,7 @@ fn copy_mode(exe: &Path, staged: &Path) -> Result<()> {
 
     let mode = std::fs::metadata(exe).map(|meta| meta.permissions().mode()).unwrap_or(0o755);
     std::fs::set_permissions(staged, std::fs::Permissions::from_mode(mode | 0o100))
-        .context("could not make the new build executable")
+        .context(tr!("could not make the new build executable", "не удалось сделать новую версию исполняемой"))
 }
 
 #[cfg(not(unix))]
@@ -559,7 +565,7 @@ pub fn relaunch(exe: &Path) -> Result<()> {
     std::process::Command::new(exe)
         .arg("--updated")
         .spawn()
-        .with_context(|| format!("could not start {}", exe.display()))?;
+        .with_context(|| tr!("could not start {}", "не удалось запустить {}", exe.display()))?;
     Ok(())
 }
 
@@ -582,7 +588,7 @@ pub fn sign_release_file(path: &Path, version: &str) -> Result<PathBuf> {
     name.push(".sig");
     let out = path.with_file_name(name);
     std::fs::write(&out, format!("{signature}\n"))
-        .with_context(|| format!("could not write {}", out.display()))?;
+        .with_context(|| tr!("could not write {}", "не удалось записать {}", out.display()))?;
     Ok(out)
 }
 

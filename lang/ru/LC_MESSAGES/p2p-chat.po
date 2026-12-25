@@ -1,0 +1,352 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ru\n"
+
+msgid "Profile"
+msgstr "Профиль"
+
+msgid "Nickname:"
+msgstr "Ник:"
+
+msgid "Nickname color:"
+msgstr "Цвет ника:"
+
+msgid "Note: OOC messages are always shown in blue."
+msgstr "OOC-сообщения всегда показываются синим."
+
+msgid "Markdown: -# small text, $$big text$$, *italic*, **bold**, __underline__, ~~strikethrough~~, `code`"
+msgstr "Markdown: -# мелкий текст, $$крупный текст$$, *курсив*, **жирный**, __подчёркнутый__, ~~зачёркнутый~~, `код`"
+
+msgid "Appearance"
+msgstr "Внешний вид"
+
+msgid "Window opacity:"
+msgstr "Непрозрачность окна:"
+
+msgid "Background color:"
+msgstr "Цвет фона:"
+
+msgid "Message text size:"
+msgstr "Размер текста сообщений:"
+
+msgid "Hide timestamps (only for you):"
+msgstr "Скрыть время (только у вас):"
+
+msgid "Dark theme:"
+msgstr "Тёмная тема:"
+
+msgid "Always on top:"
+msgstr "Поверх других окон:"
+
+msgid "X11 overlay mode (restart to apply):"
+msgstr "Режим оверлея X11 (после перезапуска):"
+
+msgid "Wayland has no 'keep above other windows' protocol, so the switch above does nothing for a native Wayland window. X11 overlay mode runs the window through XWayland, where staying on top - and the system-wide hotkey - actually work. Turn it off only if you prefer a native Wayland window; then set it up yourself in System Settings > Window Management > Window Rules, matching window class 'p2p-chat' with the property 'Keep above other windows'. Either way, a game in true fullscreen covers everything while it is the active window - use windowed or borderless mode for an overlay."
+msgstr "В Wayland окно не может само держаться поверх других, поэтому для обычного окна Wayland переключатель «Поверх других окон» не работает. В режиме оверлея X11 окно запускается через XWayland, и там работают и закрепление поверх окон, и глобальное сочетание клавиш. Выключайте его, только если вам нужно обычное окно Wayland. Тогда настройте закрепление сами: Параметры системы > Управление окнами > Правила для окон, класс окна «p2p-chat», свойство «Удерживать поверх других». Игра в настоящем полноэкранном режиме всё равно закроет всё: для оверлея запускайте её в окне или в окне без рамки."
+
+msgid "Identity (Peer ID)"
+msgstr "Идентификатор (Peer ID)"
+
+msgid "My Peer ID:"
+msgstr "Мой Peer ID:"
+
+msgid "Copy ID"
+msgstr "Скопировать ID"
+
+msgid "Change Peer ID (custom seed or hex key, 1/minute):"
+msgstr "Сменить Peer ID (своя фраза или hex-ключ, раз в минуту):"
+
+msgid "Any text seed..."
+msgstr "Любая фраза..."
+
+msgid "Apply"
+msgstr "Применить"
+
+msgid "Random"
+msgstr "Случайный"
+
+msgid "Keybind"
+msgstr "Сочетание клавиш"
+
+msgid "Global hotkey: jumps to this window and starts typing a message, even while another app (e.g. your browser) is focused."
+msgstr "Глобальное сочетание: открывает это окно и ставит курсор в поле сообщения, даже если активно другое приложение (например, браузер)."
+
+msgid "Press the keys you want..."
+msgstr "Нажмите нужные клавиши..."
+
+msgid "No bind set - click to record"
+msgstr "Не задано, нажмите для записи"
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Record"
+msgstr "Записать"
+
+msgid "Clear"
+msgstr "Очистить"
+
+msgid "On KDE the bind is registered with the desktop's own shortcut service, so it works while any application is focused - it also shows up in System Settings > Shortcuts as 'CDB Chat'. Elsewhere the app grabs the key itself (Windows, X11); inside a Wayland session that only fires while an X11 window is focused, so there bind a desktop shortcut to 'p2p-chat --focus' instead - it raises this window, and starts the app if it isn't running."
+msgstr "В KDE сочетание регистрируется в самой системе и работает в любом приложении. Его видно в Параметры системы > Комбинации клавиш под именем «CDB Chat». В Windows и X11 приложение перехватывает клавиши само. В других сеансах Wayland это работает, только пока активно окно X11, поэтому там назначьте системное сочетание на команду «p2p-chat --focus»: она откроет это окно, а если приложение не запущено, запустит его."
+
+msgid "Updates"
+msgstr "Обновления"
+
+msgid "Checking..."
+msgstr "Проверяем..."
+
+msgid "Check now"
+msgstr "Проверить"
+
+msgid "Copy link"
+msgstr "Скопировать ссылку"
+
+msgid "Restart now"
+msgstr "Перезапустить"
+
+msgid "Check for updates at startup:"
+msgstr "Проверять обновления при запуске:"
+
+msgid "Install them without asking:"
+msgstr "Устанавливать без вопросов:"
+
+msgid "Offer release candidates:"
+msgstr "Предлагать предварительные версии:"
+
+msgid "Updates come from the project's GitHub releases, and only a build signed with the root key is ever installed - the signature is checked against the key compiled into this copy, so a file served from anywhere else, by any account, is either the root's or refused. The running file is replaced in place; nothing is replaced until the download has been checked, and the new build runs from the next start. A copy installed somewhere read-only (a /nix/store path, /usr/bin) cannot replace itself: use 'Copy link' and install it by hand."
+msgstr "Обновления скачиваются из релизов проекта на GitHub. Устанавливаются только сборки, подписанные root-ключом: подпись сверяется с ключом, встроенным в эту копию, поэтому подменённый файл не установится. Файл приложения заменяется только после проверки, новая версия работает со следующего запуска. Копия в папке без прав на запись (/nix/store, /usr/bin) обновить себя не может: нажмите «Скопировать ссылку» и установите новую версию вручную."
+
+msgid "Groups"
+msgstr "Группы"
+
+msgid "Chat"
+msgstr "Чат"
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "Logs"
+msgstr "Журнал"
+
+msgid "You"
+msgstr "Вы"
+
+msgid "You start in no group at all, and can only chat inside one. Create a group below, join one from your list, or paste someone's invite code further down. Star a group to keep a tab for it under the main tabs."
+msgstr "После запуска вы не состоите ни в одной группе, а писать можно только в группе. Создайте её ниже, войдите в группу из списка или вставьте чужой код приглашения. Отметьте группу звёздочкой, и её вкладка появится под главными вкладками."
+
+msgid "New group name..."
+msgstr "Название новой группы..."
+
+msgid "Add"
+msgstr "Добавить"
+
+msgid "No groups yet."
+msgstr "Групп пока нет."
+
+msgid "Join"
+msgstr "Войти"
+
+msgid "Leave"
+msgstr "Выйти"
+
+msgid "Invite"
+msgstr "Приглашение"
+
+msgid "Copy Invite Ticket"
+msgstr "Скопировать код приглашения"
+
+msgid "Join a group to get its invite code."
+msgstr "Войдите в группу, чтобы получить её код приглашения."
+
+msgid "Join via invite ticket or Peer ID:"
+msgstr "Войти по коду приглашения или Peer ID:"
+
+msgid "p2pchat:... or NodeId"
+msgstr "p2pchat:... или NodeId"
+
+msgid "Connect"
+msgstr "Подключиться"
+
+msgid "Participants"
+msgstr "Участники"
+
+msgid "Send to chat"
+msgstr "Отправить в чат"
+
+msgid "Copy"
+msgstr "Копировать"
+
+msgid "What this client has done and been told, newest first. Send a line with ↗ (or the right-click menu) and the whole group sees it in the code font, behind a green tick."
+msgstr "Что происходило в приложении, новое сверху. Нажмите ↗ (или выберите в меню правой кнопки), и строку увидит вся группа: моноширинным шрифтом, с зелёной галочкой."
+
+msgid "Nothing logged yet."
+msgstr "Записей пока нет."
+
+msgid "Reply"
+msgstr "Ответить"
+
+msgid "Mark author"
+msgstr "Выделить автора"
+
+msgid "Remove mark"
+msgstr "Убрать выделение"
+
+msgid "Admin panel"
+msgstr "Панель администратора"
+
+msgid "Delete message"
+msgstr "Удалить сообщение"
+
+msgid "Change nickname..."
+msgstr "Сменить ник..."
+
+msgid "Role"
+msgstr "Роль"
+
+msgid "No role"
+msgstr "Без роли"
+
+msgid "Nickname colour"
+msgstr "Цвет ника"
+
+msgid "Timeout"
+msgstr "Тайм-аут"
+
+msgid "Remove timeout..."
+msgstr "Снять тайм-аут..."
+
+msgid "Make administrator"
+msgstr "Сделать администратором"
+
+msgid "Remove administrator..."
+msgstr "Снять администратора..."
+
+msgid "↓  New message mentioning you"
+msgstr "↓  Новое сообщение с вашим упоминанием"
+
+msgid "↓  New messages"
+msgstr "↓  Новые сообщения"
+
+msgid "Click here to start typing"
+msgstr "Нажмите, чтобы написать"
+
+msgid "Join a group in the Groups tab to start chatting"
+msgstr "Войдите в группу на вкладке «Группы», чтобы общаться"
+
+msgid "Send"
+msgstr "Отправить"
+
+msgid "Red"
+msgstr "Красный"
+
+msgid "Orange"
+msgstr "Оранжевый"
+
+msgid "Yellow"
+msgstr "Жёлтый"
+
+msgid "Green"
+msgstr "Зелёный"
+
+msgid "Teal"
+msgstr "Бирюзовый"
+
+msgid "Cyan"
+msgstr "Голубой"
+
+msgid "Blue"
+msgstr "Синий"
+
+msgid "Indigo"
+msgstr "Индиго"
+
+msgid "Purple"
+msgstr "Фиолетовый"
+
+msgid "Pink"
+msgstr "Розовый"
+
+msgid "Brown"
+msgstr "Коричневый"
+
+msgid "Grey"
+msgstr "Серый"
+
+msgid "1 minute"
+msgstr "1 минута"
+
+msgid "5 minutes"
+msgstr "5 минут"
+
+msgid "30 minutes"
+msgstr "30 минут"
+
+msgid "1 hour"
+msgstr "1 час"
+
+msgid "5 hours"
+msgstr "5 часов"
+
+msgid "24 hours"
+msgstr "24 часа"
+
+msgid "Until lifted"
+msgstr "До снятия"
+
+msgid "1 day"
+msgstr "1 день"
+
+msgid "7 days"
+msgstr "7 дней"
+
+msgid "30 days"
+msgstr "30 дней"
+
+msgid "Until revoked"
+msgstr "До отзыва"
+
+msgid "This build: {}"
+msgstr "Эта версия: {}"
+
+msgid "Install {}"
+msgstr "Установить {}"
+
+msgid "{} is in place - restart to run it."
+msgstr "{} установлена, перезапустите приложение."
+
+msgid "Group: {}  ·  Participants: {}"
+msgstr "Группа: {}  ·  Участников: {}"
+
+msgid "Group: {}"
+msgstr "Группа: {}"
+
+msgid "Replying to {}: {}"
+msgstr "Ответ {}: {}"
+
+msgid "Ping sounds"
+msgstr "Звук упоминаний"
+
+msgid "Play a sound when somebody is pinged:"
+msgstr "Звук, когда кого-то упоминают:"
+
+msgid "Only when it is me:"
+msgstr "Только когда упоминают меня:"
+
+msgid "Volume:"
+msgstr "Громкость:"
+
+msgid "Test"
+msgstr "Протестировать"
+
+msgid "Add a sound..."
+msgstr "Добавить звук..."
+
+msgid "Choosing a file..."
+msgstr "Выберите файл..."
+
+msgid "Delete"
+msgstr "Удалить"
+
+msgid "WAV, MP3, OGG or FLAC, up to 20 MB; the first 10 seconds are played. Your own messages make no sound."
+msgstr "WAV, MP3, OGG или FLAC до 20 МБ, играют первые 10 секунд. На ваши собственные сообщения звука нет."
