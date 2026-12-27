@@ -79,14 +79,14 @@ impl Role {
     /// one, and neither goes on the wire - the tag does.
     pub fn label(&self) -> String {
         match self.tag {
-            "OWNR" => tr!("Owner", "Владелец"),
-            "CWNR" => tr!("Co-owner", "Совладелец"),
-            "DEV" => tr!("Developer", "Разработчик"),
-            "TECH" => tr!("Technician", "Техник"),
-            "SPRV" => tr!("Supervisor", "Куратор"),
-            "GM" => tr!("Game master", "Гейм-мастер"),
-            "MOD" => tr!("Moderator", "Модератор"),
-            "CM" => tr!("Community manager", "Комьюнити-менеджер"),
+            "OWNR" => tr!("Owner", "Владелец", "Власник"),
+            "CWNR" => tr!("Co-owner", "Совладелец", "Співвласник"),
+            "DEV" => tr!("Developer", "Разработчик", "Розробник"),
+            "TECH" => tr!("Technician", "Техник", "Технік"),
+            "SPRV" => tr!("Supervisor", "Куратор", "Куратор"),
+            "GM" => tr!("Game master", "Гейм-мастер", "Гейм-майстер"),
+            "MOD" => tr!("Moderator", "Модератор", "Модератор"),
+            "CM" => tr!("Community manager", "Комьюнити-менеджер", "Ком'юніті-менеджер"),
             _ => self.name.to_string(),
         }
     }
@@ -260,14 +260,20 @@ impl AdminAction {
 /// How long a timeout or an appointment lasts, in words - what the chat line
 /// says.
 pub fn duration_label(seconds: u64) -> String {
+    use crate::i18n::Language;
     match seconds {
-        TIMEOUT_UNTIL_LIFTED => tr!("until it is lifted", "до снятия"),
-        s if crate::i18n::is_russian() => {
+        TIMEOUT_UNTIL_LIFTED => tr!("until it is lifted", "до снятия", "до зняття"),
+        s if crate::i18n::current() != Language::English => {
+            let russian = crate::i18n::current() == Language::Russian;
             let (n, one, few, many) = match s {
-                s if s % 86_400 == 0 => (s / 86_400, "день", "дня", "дней"),
-                s if s % 3600 == 0 => (s / 3600, "час", "часа", "часов"),
-                s if s % 60 == 0 => (s / 60, "минута", "минуты", "минут"),
-                s => (s, "секунда", "секунды", "секунд"),
+                s if russian && s % 86_400 == 0 => (s / 86_400, "день", "дня", "дней"),
+                s if russian && s % 3600 == 0 => (s / 3600, "час", "часа", "часов"),
+                s if russian && s % 60 == 0 => (s / 60, "минута", "минуты", "минут"),
+                s if russian => (s, "секунда", "секунды", "секунд"),
+                s if s % 86_400 == 0 => (s / 86_400, "день", "дні", "днів"),
+                s if s % 3600 == 0 => (s / 3600, "година", "години", "годин"),
+                s if s % 60 == 0 => (s / 60, "хвилина", "хвилини", "хвилин"),
+                s => (s, "секунда", "секунди", "секунд"),
             };
             format!("{n} {}", crate::i18n::plural(n, one, few, many))
         }

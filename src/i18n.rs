@@ -1,46 +1,66 @@
-//! The interface language: English or Russian, switched in Settings while
-//! the app is running.
+//! The interface language: English, Russian or Ukrainian, switched in
+//! Settings while the app is running.
 //!
 //! Two halves. What is written in the `.slint` files goes through `@tr` and
-//! the bundled `lang/ru/LC_MESSAGES/p2p-chat.po`; what Rust writes itself -
-//! system lines, statuses, errors - goes through [`tr!`], which carries both
-//! versions side by side so neither can be changed without seeing the other.
+//! the bundled `lang/<code>/LC_MESSAGES/p2p-chat.po`; what Rust writes itself -
+//! system lines, statuses, errors - goes through [`tr!`], which carries every
+//! version side by side so none can be changed without seeing the others.
 //!
 //! Only this client's own screen is affected. Nothing translated goes on the
 //! wire: peers hear the same messages whatever language either end reads.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Whether Russian is selected. Global because the network task and the
-/// updater write user-facing lines from threads of their own.
-static RUSSIAN: AtomicBool = AtomicBool::new(false);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Language {
+    English,
+    Russian,
+    Ukrainian,
+}
 
-/// The language codes, as the config stores them.
+/// The selected language. Global because the network task and the updater
+/// write user-facing lines from threads of their own.
+static CURRENT: AtomicU8 = AtomicU8::new(Language::English as u8);
+
+/// The code a fresh config starts with.
 pub const ENGLISH: &str = "en";
-pub const RUSSIAN_CODE: &str = "ru";
 
 /// Selects a language by its code. Anything unknown is English.
 pub fn set_language(code: &str) {
-    RUSSIAN.store(code == RUSSIAN_CODE, Ordering::Relaxed);
+    let language = match code {
+        "ru" => Language::Russian,
+        "uk" => Language::Ukrainian,
+        _ => Language::English,
+    };
+    CURRENT.store(language as u8, Ordering::Relaxed);
 }
 
-pub fn is_russian() -> bool {
-    RUSSIAN.load(Ordering::Relaxed)
+pub fn current() -> Language {
+    match CURRENT.load(Ordering::Relaxed) {
+        n if n == Language::Russian as u8 => Language::Russian,
+        n if n == Language::Ukrainian as u8 => Language::Ukrainian,
+        _ => Language::English,
+    }
 }
 
-/// The code of the language in use.
+/// The code of the language in use, as the config and `lang/` spell it.
 pub fn language() -> &'static str {
-    if is_russian() { RUSSIAN_CODE } else { ENGLISH }
+    match current() {
+        Language::English => ENGLISH,
+        Language::Russian => "ru",
+        Language::Ukrainian => "uk",
+    }
 }
 
 /// `format!` in the selected language: the English text, the Russian one,
-/// then the arguments both of them use.
+/// the Ukrainian one, then the arguments all of them use.
 macro_rules! tr {
-    ($en:literal, $ru:literal $(, $($arg:tt)*)?) => {
-        if $crate::i18n::is_russian() {
-            format!($ru $(, $($arg)*)?)
-        } else {
-            format!($en $(, $($arg)*)?)
+    ($en:literal, $ru:literal, $uk:literal $(, $($arg:tt)*)?) => {
+        match $crate::i18n::current() {
+            $crate::i18n::Language::English => format!($en $(, $($arg)*)?),
+            $crate::i18n::Language::Russian => format!($ru $(, $($arg)*)?),
+            $crate::i18n::Language::Ukrainian => format!($uk $(, $($arg)*)?),
         }
     };
 }
@@ -52,7 +72,8 @@ macro_rules! bail_tr {
     };
 }
 
-/// The Russian word form that goes with `n`: 1 минута, 2 минуты, 5 минут.
+/// The word form that goes with `n`: 1 минута, 2 минуты, 5 минут. Russian
+/// and Ukrainian choose it by the same rule.
 pub fn plural<'a>(n: u64, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
     match (n % 10, n % 100) {
         (_, 11..=14) => many,
@@ -101,8 +122,16 @@ mod tests {
 
     #[test]
     fn every_line_of_the_interface_has_a_translation() {
+        for po in [
+            include_str!("../lang/ru/LC_MESSAGES/p2p-chat.po"),
+            include_str!("../lang/uk/LC_MESSAGES/p2p-chat.po"),
+        ] {
+            check_catalogue(po);
+        }
+    }
+
+    fn check_catalogue(po: &str) {
         // The first entry is the header, which translates nothing.
-        let po = include_str!("../lang/ru/LC_MESSAGES/p2p-chat.po");
         let (_, po) = po.split_once("\n\n").expect("a header");
         let po = &format!("\n{po}");
         let ids = literals_after(po, "\nmsgid \"");

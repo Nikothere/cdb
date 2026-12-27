@@ -1,0 +1,358 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: uk\n"
+
+msgid "Profile"
+msgstr "Профіль"
+
+msgid "Nickname:"
+msgstr "Нік:"
+
+msgid "Nickname color:"
+msgstr "Колір ніка:"
+
+msgid "Note: OOC messages are always shown in blue."
+msgstr "OOC-повідомлення завжди показуються синім."
+
+msgid "Markdown: -# small text, $$big text$$, *italic*, **bold**, __underline__, ~~strikethrough~~, `code`"
+msgstr "Markdown: -# дрібний текст, $$великий текст$$, *курсив*, **жирний**, __підкреслений__, ~~закреслений~~, `код`"
+
+msgid "Appearance"
+msgstr "Вигляд"
+
+msgid "Window opacity:"
+msgstr "Непрозорість вікна:"
+
+msgid "Background color:"
+msgstr "Колір тла:"
+
+msgid "Message text size:"
+msgstr "Розмір тексту повідомлень:"
+
+msgid "Hide timestamps (only for you):"
+msgstr "Приховати час (лише у вас):"
+
+msgid "Dark theme:"
+msgstr "Темна тема:"
+
+msgid "Always on top:"
+msgstr "Поверх інших вікон:"
+
+msgid "X11 overlay mode (restart to apply):"
+msgstr "Режим оверлея X11 (після перезапуску):"
+
+msgid "Wayland has no 'keep above other windows' protocol, so the switch above does nothing for a native Wayland window. X11 overlay mode runs the window through XWayland, where staying on top - and the system-wide hotkey - actually work. Turn it off only if you prefer a native Wayland window; then set it up yourself in System Settings > Window Management > Window Rules, matching window class 'p2p-chat' with the property 'Keep above other windows'. Either way, a game in true fullscreen covers everything while it is the active window - use windowed or borderless mode for an overlay."
+msgstr "У Wayland вікно не може саме триматися поверх інших, тому для звичайного вікна Wayland перемикач «Поверх інших вікон» не працює. У режимі оверлея X11 вікно запускається через XWayland, і там працюють і закріплення поверх вікон, і глобальне сполучення клавіш. Вимикайте його, лише якщо вам потрібне звичайне вікно Wayland. Тоді налаштуйте закріплення самі: Системні параметри > Керування вікнами > Правила вікон, клас вікна «p2p-chat», властивість «Утримувати над іншими». Гра в справжньому повноекранному режимі все одно закриє все: для оверлея запускайте її у вікні або у вікні без рамки."
+
+msgid "Identity (Peer ID)"
+msgstr "Ідентифікатор (Peer ID)"
+
+msgid "My Peer ID:"
+msgstr "Мій Peer ID:"
+
+msgid "Copy ID"
+msgstr "Скопіювати ID"
+
+msgid "Change Peer ID (custom seed or hex key, 1/minute):"
+msgstr "Змінити Peer ID (своя фраза або hex-ключ, раз на хвилину):"
+
+msgid "Any text seed..."
+msgstr "Будь-яка фраза..."
+
+msgid "Apply"
+msgstr "Застосувати"
+
+msgid "Random"
+msgstr "Випадковий"
+
+msgid "Keybind"
+msgstr "Сполучення клавіш"
+
+msgid "Global hotkey: jumps to this window and starts typing a message, even while another app (e.g. your browser) is focused."
+msgstr "Глобальне сполучення: відкриває це вікно й ставить курсор у поле повідомлення, навіть якщо активний інший застосунок (наприклад, браузер)."
+
+msgid "Press the keys you want..."
+msgstr "Натисніть потрібні клавіші..."
+
+msgid "No bind set - click to record"
+msgstr "Не задано, натисніть для запису"
+
+msgid "Cancel"
+msgstr "Скасувати"
+
+msgid "Record"
+msgstr "Записати"
+
+msgid "Clear"
+msgstr "Очистити"
+
+msgid "On KDE the bind is registered with the desktop's own shortcut service, so it works while any application is focused - it also shows up in System Settings > Shortcuts as 'CDB Chat'. On GNOME it becomes a custom shortcut of the same name in Settings > Keyboard, which also starts the app if it isn't running. Elsewhere the app grabs the key itself (Windows, X11); inside any other Wayland session that only fires while an X11 window is focused, so there bind a desktop shortcut to 'p2p-chat --focus' instead - it raises this window, and starts the app if it isn't running."
+msgstr "У KDE сполучення реєструється в самій системі та працює в будь-якому застосунку. Його видно в Системних параметрах > Скорочення під назвою «CDB Chat». У GNOME воно стає власним сполученням із тією ж назвою в Налаштуваннях > Клавіатура і ще й запускає застосунок, якщо його закрито. У Windows та X11 застосунок перехоплює клавіші сам. В інших сеансах Wayland це працює, лише доки активне вікно X11, тому там призначте системне сполучення на команду «p2p-chat --focus»: вона відкриє це вікно, а якщо застосунок не запущено, запустить його."
+
+msgid "Updates"
+msgstr "Оновлення"
+
+msgid "Checking..."
+msgstr "Перевіряємо..."
+
+msgid "Check now"
+msgstr "Перевірити"
+
+msgid "Copy link"
+msgstr "Скопіювати посилання"
+
+msgid "Restart now"
+msgstr "Перезапустити"
+
+msgid "Check for updates at startup:"
+msgstr "Перевіряти оновлення під час запуску:"
+
+msgid "Install them without asking:"
+msgstr "Встановлювати без запитань:"
+
+msgid "Offer release candidates:"
+msgstr "Пропонувати попередні версії:"
+
+msgid "Updates come from the project's GitHub releases, and only a build signed with the root key is ever installed - the signature is checked against the key compiled into this copy, so a file served from anywhere else, by any account, is either the root's or refused. The running file is replaced in place; nothing is replaced until the download has been checked, and the new build runs from the next start. A copy installed somewhere read-only (a /nix/store path, /usr/bin) cannot replace itself: use 'Copy link' and install it by hand."
+msgstr "Оновлення завантажуються з релізів проєкту на GitHub. Встановлюються лише збірки, підписані root-ключем: підпис звіряється з ключем, вбудованим у цю копію, тому підмінений файл не встановиться. Файл застосунку замінюється лише після перевірки, нова версія працює з наступного запуску. Копія в папці без прав на запис (/nix/store, /usr/bin) оновити себе не може: натисніть «Скопіювати посилання» і встановіть нову версію вручну."
+
+msgid "Groups"
+msgstr "Групи"
+
+msgid "Chat"
+msgstr "Чат"
+
+msgid "Settings"
+msgstr "Налаштування"
+
+msgid "Logs"
+msgstr "Журнал"
+
+msgid "You"
+msgstr "Ви"
+
+msgid "You start in no group at all, and can only chat inside one. Create a group below, join one from your list, or paste someone's invite code further down. Star a group to keep a tab for it under the main tabs."
+msgstr "Після запуску ви не перебуваєте в жодній групі, а писати можна лише в групі. Створіть її нижче, увійдіть до групи зі списку або вставте чужий код запрошення. Позначте групу зірочкою, і її вкладка з'явиться під головними вкладками."
+
+msgid "New group name..."
+msgstr "Назва нової групи..."
+
+msgid "Add"
+msgstr "Додати"
+
+msgid "No groups yet."
+msgstr "Груп поки немає."
+
+msgid "Join"
+msgstr "Увійти"
+
+msgid "Leave"
+msgstr "Вийти"
+
+msgid "Invite"
+msgstr "Запрошення"
+
+msgid "Copy Invite Ticket"
+msgstr "Скопіювати код запрошення"
+
+msgid "Join a group to get its invite code."
+msgstr "Увійдіть до групи, щоб отримати її код запрошення."
+
+msgid "Join via invite ticket or Peer ID:"
+msgstr "Увійти за кодом запрошення або Peer ID:"
+
+msgid "p2pchat:... or NodeId"
+msgstr "p2pchat:... або NodeId"
+
+msgid "Connect"
+msgstr "Підключитися"
+
+msgid "Participants"
+msgstr "Учасники"
+
+msgid "Send to chat"
+msgstr "Надіслати в чат"
+
+msgid "Copy"
+msgstr "Копіювати"
+
+msgid "What this client has done and been told, newest first. Send a line with ↗ (or the right-click menu) and the whole group sees it in the code font, behind a green tick."
+msgstr "Що відбувалося в застосунку, нове зверху. Натисніть ↗ (або виберіть у меню правої кнопки), і рядок побачить уся група: моноширинним шрифтом, із зеленою галочкою."
+
+msgid "Nothing logged yet."
+msgstr "Записів поки немає."
+
+msgid "Reply"
+msgstr "Відповісти"
+
+msgid "Mark author"
+msgstr "Виділити автора"
+
+msgid "Remove mark"
+msgstr "Прибрати виділення"
+
+msgid "Admin panel"
+msgstr "Панель адміністратора"
+
+msgid "Delete message"
+msgstr "Видалити повідомлення"
+
+msgid "Change nickname..."
+msgstr "Змінити нік..."
+
+msgid "Role"
+msgstr "Роль"
+
+msgid "No role"
+msgstr "Без ролі"
+
+msgid "Nickname colour"
+msgstr "Колір ніка"
+
+msgid "Timeout"
+msgstr "Тайм-аут"
+
+msgid "Remove timeout..."
+msgstr "Зняти тайм-аут..."
+
+msgid "Make administrator"
+msgstr "Зробити адміністратором"
+
+msgid "Remove administrator..."
+msgstr "Зняти адміністратора..."
+
+msgid "↓  New message mentioning you"
+msgstr "↓  Нове повідомлення зі згадкою про вас"
+
+msgid "↓  New messages"
+msgstr "↓  Нові повідомлення"
+
+msgid "Click here to start typing"
+msgstr "Натисніть, щоб написати"
+
+msgid "Join a group in the Groups tab to start chatting"
+msgstr "Увійдіть до групи на вкладці «Групи», щоб спілкуватися"
+
+msgid "Send"
+msgstr "Надіслати"
+
+msgid "Red"
+msgstr "Червоний"
+
+msgid "Orange"
+msgstr "Помаранчевий"
+
+msgid "Yellow"
+msgstr "Жовтий"
+
+msgid "Green"
+msgstr "Зелений"
+
+msgid "Teal"
+msgstr "Бірюзовий"
+
+msgid "Cyan"
+msgstr "Блакитний"
+
+msgid "Blue"
+msgstr "Синій"
+
+msgid "Indigo"
+msgstr "Індиго"
+
+msgid "Purple"
+msgstr "Фіолетовий"
+
+msgid "Pink"
+msgstr "Рожевий"
+
+msgid "Brown"
+msgstr "Коричневий"
+
+msgid "Grey"
+msgstr "Сірий"
+
+msgid "1 minute"
+msgstr "1 хвилина"
+
+msgid "5 minutes"
+msgstr "5 хвилин"
+
+msgid "30 minutes"
+msgstr "30 хвилин"
+
+msgid "1 hour"
+msgstr "1 година"
+
+msgid "5 hours"
+msgstr "5 годин"
+
+msgid "24 hours"
+msgstr "24 години"
+
+msgid "Until lifted"
+msgstr "До зняття"
+
+msgid "1 day"
+msgstr "1 день"
+
+msgid "7 days"
+msgstr "7 днів"
+
+msgid "30 days"
+msgstr "30 днів"
+
+msgid "Until revoked"
+msgstr "До відкликання"
+
+msgid "This build: {}"
+msgstr "Ця версія: {}"
+
+msgid "Install {}"
+msgstr "Встановити {}"
+
+msgid "{} is in place - restart to run it."
+msgstr "{} встановлена, перезапустіть застосунок."
+
+msgid "Group: {}  ·  Participants: {}"
+msgstr "Група: {}  ·  Учасників: {}"
+
+msgid "Group: {}"
+msgstr "Група: {}"
+
+msgid "Replying to {}: {}"
+msgstr "Відповідь {}: {}"
+
+msgid "Ping sounds"
+msgstr "Звук згадок"
+
+msgid "Play a sound when somebody is pinged:"
+msgstr "Звук, коли когось згадують:"
+
+msgid "Only when it is me:"
+msgstr "Лише коли згадують мене:"
+
+msgid "Volume:"
+msgstr "Гучність:"
+
+msgid "Test"
+msgstr "Протестувати"
+
+msgid "Add a sound..."
+msgstr "Додати звук..."
+
+msgid "Choosing a file..."
+msgstr "Виберіть файл..."
+
+msgid "Delete"
+msgstr "Видалити"
+
+msgid "WAV, MP3, OGG or FLAC, up to 20 MB; the first 10 seconds are played. Your own messages make no sound."
+msgstr "WAV, MP3, OGG або FLAC до 20 МБ, грають перші 10 секунд. На ваші власні повідомлення звуку немає."
+
+msgid "What's new in {}"
+msgstr "Що нового в {}"
+
+msgid "Got it"
+msgstr "Зрозуміло"

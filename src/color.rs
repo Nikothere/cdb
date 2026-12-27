@@ -1,6 +1,8 @@
 //! Conversions between the packed `0xRRGGBB` colors used on the wire
 //! (`net::Profile`/`net::PeerVisual`) and `slint::Color`.
 
+use std::cell::RefCell;
+
 pub fn u32_to_color(v: u32) -> slint::Color {
     slint::Color::from(slint::RgbaColor::<u8> {
         alpha: 255,
@@ -16,10 +18,23 @@ pub fn color_to_u32(c: slint::Color) -> u32 {
 
 /// Best-effort clipboard copy: silently does nothing if the platform has no
 /// clipboard available (e.g. a headless Wayland session).
+///
+/// The connection is kept for as long as the app runs: on Linux the text is
+/// handed out by whoever copied it, so closing it right away left nothing to
+/// paste unless a clipboard manager had been quick enough to take it over.
 pub fn copy_to_clipboard(text: &str) {
-    if let Ok(mut clipboard) = arboard::Clipboard::new() {
-        let _ = clipboard.set_text(text);
+    thread_local! {
+        static CLIPBOARD: RefCell<Option<arboard::Clipboard>> = const { RefCell::new(None) };
     }
+    CLIPBOARD.with_borrow_mut(|clipboard| {
+        if clipboard.is_none() {
+            *clipboard = arboard::Clipboard::new().ok();
+        }
+        if let Some(open) = clipboard && open.set_text(text).is_err() {
+            // Opened afresh the next time.
+            *clipboard = None;
+        }
+    });
 }
 
 pub fn hex(v: u32) -> String {

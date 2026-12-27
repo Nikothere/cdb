@@ -102,13 +102,19 @@ pub struct Config {
     /// Whether release candidates count as updates. Off by default: a
     /// pre-release is published to be tried deliberately.
     pub update_prerelease: bool,
-    /// The interface language: `en` or `ru` (see `src/i18n.rs`).
+    /// The interface language: `en`, `ru` or `uk` (see `src/i18n.rs`).
     pub language: String,
+    /// The release whose "What's new" window has been closed (see
+    /// `src/news.rs`). Empty until the first one is.
+    pub seen_news: String,
     /// Whether a sound is played when somebody is pinged (see
     /// `src/sound.rs`).
     pub sound_enabled: bool,
-    /// Whether only pings naming this user are heard, rather than anybody's.
-    pub sound_only_me: bool,
+    /// Whether anybody's ping is heard, rather than only those naming this
+    /// user. 1.7.1 kept the opposite as `sound_only_me` and wrote its default,
+    /// `false`, into every config; under a new name that is not read back as
+    /// a choice somebody made.
+    pub sound_every_ping: bool,
     /// How loud, from 0 to 1.
     pub sound_volume: f32,
     /// Which sound, by its id (see `sound::Sound`).
@@ -149,8 +155,9 @@ impl Default for Config {
             auto_update_install: false,
             update_prerelease: false,
             language: crate::i18n::ENGLISH.into(),
+            seen_news: String::new(),
             sound_enabled: true,
-            sound_only_me: false,
+            sound_every_ping: false,
             sound_volume: 0.8,
             sound_id: crate::sound::DEFAULT_ID.into(),
         }
@@ -245,6 +252,7 @@ mod tests {
             nickname = "Niko"
             nick_color = 255
             something_from_the_future = true
+            sound_only_me = false
         "#;
         let cfg: Config = toml::from_str(text).expect("load partial config");
         assert_eq!(cfg.nickname, "Niko");
@@ -262,6 +270,7 @@ mod tests {
         assert!(!cfg.auto_update_install);
         assert_eq!(cfg.language, "en");
         assert!(cfg.sound_enabled);
+        assert!(!cfg.sound_every_ping);
         assert_eq!(cfg.sound_id, crate::sound::DEFAULT_ID);
     }
 

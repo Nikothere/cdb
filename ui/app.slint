@@ -1,6 +1,6 @@
 import { Palette, ScrollView, LineEdit, Button } from "std-widgets.slint";
 import { Metrics, M3IconButton, M3SegmentedItem, AppPalette } from "theme.slint";
-import { MessageRow, PeerRow, GroupRow, LogRow, RoleChoice, SoundRow } from "types.slint";
+import { MessageRow, PeerRow, GroupRow, LogRow, RoleChoice, SoundRow, NewsRow } from "types.slint";
 import { ChatTab } from "chat_tab.slint";
 import { GroupsTab } from "groups_tab.slint";
 import { SettingsTab } from "settings_tab.slint";
@@ -101,6 +101,12 @@ export component AppWindow inherits Window {
     in-out property <bool> auto-update-check: true;
     in-out property <bool> auto-update-install: false;
     in-out property <bool> update-prerelease: false;
+
+    // --- "What's new", the first time a release is run (see src/news.rs) ---
+    in-out property <bool> news-open: false;
+    in property <string> news-version;
+    in property <[NewsRow]> news: [];
+    callback news-closed();
 
     // --- Language and ping sounds (see src/i18n.rs and src/sound.rs) ---
     in-out property <string> language: "en";
@@ -243,6 +249,11 @@ export component AppWindow inherits Window {
     // after a message is sent.
     public function release-chat-input() {
         chat-tab.release-input();
+    }
+
+    function close-news() {
+        root.news-open = false;
+        root.news-closed();
     }
 
     function close-admin-dialog() {
@@ -605,6 +616,98 @@ export component AppWindow inherits Window {
                             root.admin-dialog-confirmed(root.admin-dialog-input);
                             root.admin-dialog-input = "";
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- what's new in this release ---
+    if root.news-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000.with-alpha(0.45);
+
+        // Swallows clicks on the scrim, as the dialog above does.
+        TouchArea { }
+
+        // Enter, Escape or Space, for whoever has no hand on the mouse.
+        news-keys := FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.Return || event.text == Key.Escape || event.text == Key.Space) {
+                    root.close-news();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+
+        news-card := Rectangle {
+            // The window can be as small as 380 x 200, so the list scrolls.
+            property <length> room: parent.height - 0px - 0px - 2 * Metrics.gap-sm;
+
+            width: min(parent.width - 2 * Metrics.gap-md, 440px);
+            height: min(self.room, news-title.preferred-height + news-list.preferred-height
+                + news-button.preferred-height + 2 * Metrics.gap-md + 2 * Metrics.gap-sm
+                // The strip a ScrollView keeps for its horizontal bar.
+                + 20px);
+            y: 0px + Metrics.gap-sm + (self.room - self.height) / 2;
+            background: Palette.alternate-background;
+            border-radius: Metrics.radius-md;
+            border-width: 1px;
+            border-color: Palette.border.with-alpha(0.5);
+
+            VerticalLayout {
+                padding: Metrics.gap-md;
+                spacing: Metrics.gap-sm;
+
+                news-title := Text {
+                    text: @tr("What's new in {}", root.news-version);
+                    color: Palette.foreground;
+                    font-size: 15px;
+                    font-weight: 700;
+                    vertical-stretch: 0;
+                }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    content-width: news-list.width;
+                    content-height: news-list.preferred-height;
+
+                    news-list := VerticalLayout {
+                        // Leaves the scroll bar a strip of its own.
+                        width: news-card.width - 2 * Metrics.gap-md - 14px;
+                        height: self.preferred-height;
+                        spacing: Metrics.gap-sm;
+
+                        for row in root.news: VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: row.title;
+                                color: Palette.foreground;
+                                font-size: 12.5px;
+                                font-weight: 700;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: row.text;
+                                color: Palette.foreground.with-alpha(0.75);
+                                font-size: 11.5px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                news-button := HorizontalLayout {
+                    alignment: end;
+                    vertical-stretch: 0;
+                    Button {
+                        text: @tr("Got it");
+                        primary: true;
+                        clicked => { root.close-news(); }
                     }
                 }
             }

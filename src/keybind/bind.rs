@@ -1,9 +1,10 @@
 //! The bind itself: a set of modifiers plus one key, independent of any
 //! platform API.
 //!
-//! One model, three representations:
+//! One model, four representations:
 //! - what the user sees and what's stored in the config (`Display` / `parse`),
 //! - Qt key codes, for KDE's global-shortcut service (`qt_code`),
+//! - GTK accelerators, for GNOME's custom shortcuts (`gtk_accelerator`),
 //! - W3C key codes, for the X11/Windows key grab (`w3c_code`).
 
 use std::fmt;
@@ -170,6 +171,34 @@ impl Key {
         }
     }
 
+    /// X keysym name, the way a GTK accelerator spells the key.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn keysym_name(self) -> String {
+        match self {
+            Key::Letter(c) => c.to_ascii_lowercase().to_string(),
+            Key::Punct(c) => match c {
+                '`' => "grave",
+                '-' => "minus",
+                '=' => "equal",
+                '[' => "bracketleft",
+                ']' => "bracketright",
+                '\\' => "backslash",
+                ';' => "semicolon",
+                '\'' => "apostrophe",
+                ',' => "comma",
+                '.' => "period",
+                _ => "slash",
+            }
+            .into(),
+            Key::Space => "space".into(),
+            Key::Enter => "Return".into(),
+            Key::Backspace => "BackSpace".into(),
+            Key::PageUp => "Page_Up".into(),
+            Key::PageDown => "Page_Down".into(),
+            other => other.name(),
+        }
+    }
+
     /// W3C `KeyboardEvent.code` name, which is what the X11/Windows grab
     /// (the `global-hotkey` crate, via `keyboard_types::Code`) speaks.
     fn w3c_code(self) -> String {
@@ -216,8 +245,16 @@ impl Bind {
     ///
     /// `text` is Slint's key text: a character for printable keys, or one of
     /// the private-use characters Slint maps non-printable keys to (see
-    /// `i-slint-common/key_codes.rs`).
-    pub fn from_key_event(text: &str, ctrl: bool, alt: bool, shift: bool, meta: bool) -> Capture {
+    /// `i-slint-common/key_codes.rs`). `physical` is what the same key types
+    /// on a US layout, where that is known.
+    pub fn from_key_event(
+        text: &str,
+        physical: Option<char>,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        meta: bool,
+    ) -> Capture {
         let Some(c) = text.chars().next() else {
             return Capture::Incomplete;
         };
@@ -227,10 +264,13 @@ impl Bind {
             None => {
                 // Printable key: normalize what the layout produced back to
                 // the physical key, so Shift+1 and a cyrillic layout both
-                // bind the key the user actually pressed.
-                let c = unshift(c);
-                let c = latin_equivalent(c);
-                Key::from_char(c)
+                // bind the key the user actually pressed. A Latin letter is
+                // taken as typed, wherever its layout keeps it. Everything
+                // else goes by the key: which character Shift+2 or the key
+                // beside it types differs from one layout to the next.
+                let physical = physical
+                    .filter(|p| !c.is_ascii_alphabetic() && !(c.is_ascii() && p.is_ascii_alphabetic()));
+                Key::from_char(physical.unwrap_or_else(|| latin_equivalent(unshift(c))))
             }
         };
 
@@ -297,6 +337,23 @@ impl Bind {
         code
     }
 
+    /// The bind as GNOME's settings write it, e.g. `<Control><Shift>F5`.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn gtk_accelerator(self) -> String {
+        let mut out = String::new();
+        for (active, name) in [
+            (self.ctrl, "<Control>"),
+            (self.alt, "<Alt>"),
+            (self.shift, "<Shift>"),
+            (self.meta, "<Super>"),
+        ] {
+            if active {
+                out.push_str(name);
+            }
+        }
+        out + &self.key.keysym_name()
+    }
+
     /// The same bind as a `global-hotkey` hotkey, for the X11/Windows grab.
     pub fn to_global_hotkey(self) -> Option<global_hotkey::hotkey::HotKey> {
         use global_hotkey::hotkey::{Code, HotKey, Modifiers};
@@ -343,7 +400,8 @@ fn special_key(c: char) -> Option<Key> {
     }
     match c {
         '\u{0008}' => Some(Key::Backspace),
-        '\u{0009}' => Some(Key::Tab),
+        // The second is what Shift makes of it (Backtab).
+        '\u{0009}' | '\u{0019}' => Some(Key::Tab),
         '\u{000a}' | '\r' => Some(Key::Enter),
         '\u{001b}' => Some(Key::Escape),
         '\u{007f}' => Some(Key::Delete),
@@ -391,16 +449,18 @@ fn unshift(c: char) -> char {
 }
 
 /// Maps a cyrillic character to the latin one on the same physical key of a
-/// standard ЙЦУКЕН / QWERTY keyboard. Both backends bind physical keys, so
+/// standard ЙЦУКЕН / QWERTY keyboard, Russian or Ukrainian. Both backends bind physical keys, so
 /// the active layout must not change which key gets bound.
 fn latin_equivalent(c: char) -> char {
-    const CYRILLIC: [char; 33] = [
+    const CYRILLIC: [char; 37] = [
         'й', 'ц', 'у', 'к', 'е', 'н', 'г', 'ш', 'щ', 'з', 'х', 'ъ', 'ф', 'ы', 'в', 'а', 'п', 'р',
         'о', 'л', 'д', 'ж', 'э', 'я', 'ч', 'с', 'м', 'и', 'т', 'ь', 'б', 'ю', 'ё',
+        'і', 'ї', 'є', 'ґ',
     ];
-    const LATIN: [char; 33] = [
+    const LATIN: [char; 37] = [
         'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', 'a', 's', 'd', 'f', 'g', 'h',
         'j', 'k', 'l', ';', '\'', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '`',
+        's', ']', '\'', '\\',
     ];
     let lower = c.to_lowercase().next().unwrap_or(c);
     match CYRILLIC.iter().position(|k| *k == lower) {
@@ -414,7 +474,7 @@ mod tests {
     use super::*;
 
     fn bind(text: &str, ctrl: bool, alt: bool, shift: bool, meta: bool) -> Bind {
-        match Bind::from_key_event(text, ctrl, alt, shift, meta) {
+        match Bind::from_key_event(text, None, ctrl, alt, shift, meta) {
             Capture::Bind(b) => b,
             other => panic!("expected a bind, got {other:?}"),
         }
@@ -430,14 +490,14 @@ mod tests {
     fn bare_modifiers_keep_recording() {
         // Slint's character for the Alt key itself.
         assert_eq!(
-            Bind::from_key_event("\u{0012}", false, true, false, false),
+            Bind::from_key_event("\u{0012}", None, false, true, false, false),
             Capture::Incomplete
         );
     }
 
     #[test]
     fn a_key_without_modifiers_is_refused_but_f_keys_are_not() {
-        assert_eq!(Bind::from_key_event("c", false, false, false, false), Capture::MissingModifier);
+        assert_eq!(Bind::from_key_event("c", None, false, false, false, false), Capture::MissingModifier);
         assert_eq!(bind("\u{F708}", false, false, false, false).to_string(), "F5");
     }
 
@@ -446,6 +506,37 @@ mod tests {
         // Alt + cyrillic "с" is the key where Alt+C is on a QWERTY keyboard.
         assert_eq!(bind("с", false, true, false, false).to_string(), "Alt+C");
         assert_eq!(bind("!", true, false, true, false).to_string(), "Ctrl+Shift+1");
+        assert_eq!(bind("і", false, true, false, false).to_string(), "Alt+S");
+        assert_eq!(bind("\u{0019}", false, false, true, false).to_string(), "Shift+Tab");
+    }
+
+    #[test]
+    fn the_key_itself_decides_where_layouts_disagree() {
+        let bound = |text, physical| match Bind::from_key_event(text, Some(physical), true, false, true, false) {
+            Capture::Bind(b) => b.to_string(),
+            other => panic!("expected a bind, got {other:?}"),
+        };
+        // Shift+2, Shift+3 and Shift+7 of the Russian layout.
+        assert_eq!(bound("\"", '2'), "Ctrl+Shift+2");
+        assert_eq!(bound("№", '3'), "Ctrl+Shift+3");
+        assert_eq!(bound("?", '7'), "Ctrl+Shift+7");
+        assert_eq!(bound("І", 's'), "Ctrl+Shift+S");
+        // AZERTY has A on the key marked Q, Dvorak an apostrophe.
+        assert_eq!(bound("a", 'q'), "Ctrl+Shift+A");
+        assert_eq!(bound("'", 'q'), "Ctrl+Shift+'");
+    }
+
+    #[test]
+    fn gtk_accelerators_are_spelled_the_way_gnome_does() {
+        for (text, accelerator) in [
+            ("Alt+C", "<Alt>c"),
+            ("Ctrl+Shift+F5", "<Control><Shift>F5"),
+            ("Super+PageUp", "<Super>Page_Up"),
+            ("Ctrl+`", "<Control>grave"),
+            ("Ctrl+1", "<Control>1"),
+        ] {
+            assert_eq!(Bind::parse(text).unwrap().gtk_accelerator(), accelerator);
+        }
     }
 
     #[test]

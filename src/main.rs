@@ -9,6 +9,8 @@ mod ipc;
 mod markdown;
 mod mentions;
 mod net;
+mod news;
+mod shortcuts;
 mod sound;
 mod update;
 #[cfg(test)]
@@ -111,7 +113,8 @@ fn no_group_notice() -> String {
         "You are not in a group. Open the Groups tab to create one, join one, \
          or paste an invite code - until then you cannot send or receive messages.",
         "Вы не в группе. Откройте вкладку «Группы», чтобы создать группу, войти в неё \
-         или вставить код приглашения. До этого нельзя ни писать, ни получать сообщения."
+         или вставить код приглашения. До этого нельзя ни писать, ни получать сообщения.",
+        "Ви не в групі. Відкрийте вкладку «Групи», щоб створити групу, увійти до неї або вставити код запрошення. До цього не можна ні писати, ні отримувати повідомлення."
     )
 }
 
@@ -161,7 +164,8 @@ impl AdminTimeout {
     fn refusal(&self) -> Option<String> {
         let mut notice = match self.until {
             None => tr!("You are timed out by an administrator until it is lifted.",
-                "Администратор выдал вам тайм-аут до его снятия.").to_string(),
+                "Администратор выдал вам тайм-аут до его снятия.",
+                "Адміністратор видав вам тайм-аут до його зняття.").to_string(),
             Some(until) => {
                 let left = until.checked_duration_since(Instant::now())?;
                 if left.is_zero() {
@@ -170,12 +174,13 @@ impl AdminTimeout {
                 tr!(
                     "You are timed out by an administrator for another {}.",
                         "Администратор выдал вам тайм-аут, осталось: {}.",
+                        "Адміністратор видав вам тайм-аут, залишилося: {}.",
                     approx_duration(left)
                 )
             }
         };
         if !self.reason.is_empty() {
-            notice.push_str(&tr!(" Reason: {}", " Причина: {}", self.reason));
+            notice.push_str(&tr!(" Reason: {}", " Причина: {}", " Причина: {}", self.reason));
         }
         Some(notice)
     }
@@ -185,9 +190,9 @@ impl AdminTimeout {
 fn approx_duration(left: Duration) -> String {
     let secs = left.as_secs() + 1;
     match secs {
-        0..=90 => tr!("{secs}s", "{secs} с"),
-        91..=5400 => tr!("{} min", "{} мин", secs.div_ceil(60)),
-        _ => tr!("{} h", "{} ч", secs.div_ceil(3600)),
+        0..=90 => tr!("{secs}s", "{secs} с", "{secs} с"),
+        91..=5400 => tr!("{} min", "{} мин", "{} хв", secs.div_ceil(60)),
+        _ => tr!("{} h", "{} ч", "{} год", secs.div_ceil(3600)),
     }
 }
 
@@ -295,6 +300,8 @@ struct AppState {
     /// restarted per message instead of one timer created per message.
     scroll_timer: slint::Timer,
 
+    /// The release whose "What's new" window was closed last.
+    seen_news: String,
     /// Plays the ping sound, and which one it is (see `sound::Sound::id`).
     player: sound::Player,
     sound_id: String,
@@ -359,8 +366,9 @@ impl AppState {
             auto_update_install: self.ui.get_auto_update_install(),
             update_prerelease: self.ui.get_update_prerelease(),
             language: i18n::language().into(),
+            seen_news: self.seen_news.clone(),
             sound_enabled: self.ui.get_sound_enabled(),
-            sound_only_me: self.ui.get_sound_only_me(),
+            sound_every_ping: !self.ui.get_sound_only_me(),
             sound_volume: self.ui.get_sound_volume(),
             sound_id: self.sound_id.clone(),
             hotkey_bind: self.ui.get_hotkey_bind().to_string(),
@@ -371,7 +379,7 @@ impl AppState {
     fn push_system(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.log(LogKind::Info, &text);
-        self.push_row(&tr!("System", "Система"), SYSTEM_COLOR, "", &text, true, "", "");
+        self.push_row(&tr!("System", "Система", "Система"), SYSTEM_COLOR, "", &text, true, "", "");
     }
 
     /// A system line the user is meant to act on, in red: it says why
@@ -379,7 +387,7 @@ impl AppState {
     fn push_alert(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.log(LogKind::Warn, &text);
-        self.push_row(&tr!("System", "Система"), ALERT_COLOR, "", &text, true, "", "");
+        self.push_row(&tr!("System", "Система", "Система"), ALERT_COLOR, "", &text, true, "", "");
     }
 
     /// Writes one line into the Logs tab.
@@ -471,7 +479,7 @@ impl AppState {
             None => {
                 // Not a room name anyone can have: `normalize_room` trims,
                 // and the Groups tab refuses an empty name.
-                self.ui.set_room(tr!("none", "нет").into());
+                self.ui.set_room(tr!("none", "нет", "немає").into());
                 self.ui.set_in_group(false);
                 self.ui.set_invite_ticket("".into());
             }
@@ -680,7 +688,7 @@ impl AppState {
             let _ = slint::invoke_from_event_loop(move || {
                 let state = APP.with(|cell| cell.borrow().clone());
                 if let Some(state) = state {
-                    let text = tr!("Could not play the sound: {why}", "Не удалось воспроизвести звук: {why}");
+                    let text = tr!("Could not play the sound: {why}", "Не удалось воспроизвести звук: {why}", "Не вдалося відтворити звук: {why}");
                     state.borrow().ui.set_sound_status(text.into());
                 }
             });
@@ -695,8 +703,8 @@ impl AppState {
         }
         self.ui.set_sound_busy(true);
         self.ui.set_sound_status("".into());
-        let title = tr!("Choose a sound", "Выберите звук");
-        let filter = tr!("Sounds", "Звуки");
+        let title = tr!("Choose a sound", "Выберите звук", "Виберіть звук");
+        let filter = tr!("Sounds", "Звуки", "Звуки");
         in_background(
             move || {
                 // Upper case too: the filter is matched exactly on Linux.
@@ -717,7 +725,7 @@ impl AppState {
                     None => {}
                     Some(Ok(id)) => state.pick_sound(id),
                     Some(Err(err)) => {
-                        let text = tr!("Could not add the sound: {err:#}", "Не удалось добавить звук: {err:#}");
+                        let text = tr!("Could not add the sound: {err:#}", "Не удалось добавить звук: {err:#}", "Не вдалося додати звук: {err:#}");
                         state.ui.set_sound_status(text.into());
                     }
                 }
@@ -741,7 +749,7 @@ impl AppState {
         i18n::set_language(code);
         self.show_language();
         if self.room.is_none() {
-            self.ui.set_room(tr!("none", "нет").into());
+            self.ui.set_room(tr!("none", "нет", "немає").into());
         }
         self.ui.set_hotkey_status(self.binds.status().message().into());
         self.ui.set_sound_status("".into());
@@ -749,10 +757,31 @@ impl AppState {
             self.ui.set_update_status("".into());
         }
         if let Some(found) = &self.pending_update {
-            self.ui.set_update_version(tr!("version {}", "версию {}", found.version).into());
+            self.ui.set_update_version(tr!("version {}", "версию {}", "версію {}", found.version).into());
         }
         // The connection line belongs to the network task, which rewrites it
         // in the new language the next time it looks (a second or so).
+        self.save_config();
+    }
+
+    /// Puts up the "What's new" window, unless this release's has been closed
+    /// before.
+    fn show_news(&self) {
+        if self.seen_news == news::VERSION {
+            return;
+        }
+        let rows: Vec<NewsRow> = news::entries()
+            .into_iter()
+            .map(|(title, text)| NewsRow { title: title.into(), text: text.into() })
+            .collect();
+        self.ui.set_news(Rc::new(VecModel::from(rows)).into());
+        self.ui.set_news_version(news::VERSION.into());
+        self.ui.set_news_open(true);
+    }
+
+    /// Only once it is closed does it count as seen.
+    fn news_closed(&mut self) {
+        self.seen_news = news::VERSION.into();
         self.save_config();
     }
 
@@ -976,7 +1005,7 @@ impl AppState {
                     self.set_room(net::room_or_none(Some(&room)));
                     self.clear_peers();
                     let short = short_id(&node_id);
-                    self.push_system(tr!("Your Peer ID: {short}", "Ваш Peer ID: {short}"));
+                    self.push_system(tr!("Your Peer ID: {short}", "Ваш Peer ID: {short}", "Ваш Peer ID: {short}"));
                 }
                 NetEvent::StatusChanged { online, status_text } => {
                     self.ui.set_online(online);
@@ -987,7 +1016,7 @@ impl AppState {
                     // after the fact.
                     self.log(
                         LogKind::Net,
-                        &format!("{} - {status_text}", if online { tr!("online", "в сети") } else { tr!("offline", "не в сети") }),
+                        &format!("{} - {status_text}", if online { tr!("online", "в сети", "у мережі") } else { tr!("offline", "не в сети", "не в мережі") }),
                     );
                 }
                 NetEvent::PeersUpdated { peers } => {
@@ -1013,14 +1042,14 @@ impl AppState {
                     // back to afterwards.
                     self.remember_group(&room);
                     self.set_room(Some(room.clone()));
-                    self.push_system(tr!("Joined group '{room}'", "Вы вошли в группу «{room}»"));
+                    self.push_system(tr!("Joined group '{room}'", "Вы вошли в группу «{room}»", "Ви увійшли до групи «{room}»"));
                 }
                 NetEvent::RoomLeft => {
                     let left = self.room.clone();
                     self.set_room(None);
                     self.clear_peers();
                     if let Some(room) = left {
-                        self.push_system(tr!("Left group '{room}'", "Вы вышли из группы «{room}»"));
+                        self.push_system(tr!("Left group '{room}'", "Вы вышли из группы «{room}»", "Ви вийшли з групи «{room}»"));
                     }
                     self.push_alert(no_group_notice());
                 }
@@ -1106,23 +1135,25 @@ impl AppState {
     /// would obey, whatever it sends (see `src/admin.rs`).
     fn send_admin_order(&mut self, action: AdminAction) {
         if !self.is_admin() {
-            self.push_alert(tr!("You are not an administrator.", "Вы не администратор."));
+            self.push_alert(tr!("You are not an administrator.", "Вы не администратор.", "Ви не адміністратор."));
             return;
         }
         if action.requires_root() && !admin::is_root() {
             self.push_alert(
                 tr!("Only the root administrator can appoint or remove administrators.",
-                    "Назначать и снимать администраторов может только главный администратор (root)."),
+                    "Назначать и снимать администраторов может только главный администратор (root).",
+                    "Призначати й знімати адміністраторів може лише головний адміністратор (root)."),
             );
             return;
         }
         if self.room.is_none() {
             self.push_alert(tr!("You are not in a group - the order was not given.",
-                "Вы не в группе, команда не отправлена."));
+                "Вы не в группе, команда не отправлена.",
+                "Ви не в групі, команду не надіслано."));
             return;
         }
         let who = action.target().map(net::short_id).unwrap_or_default();
-        self.log(LogKind::Admin, &tr!("given: {}", "отправлено: {}", describe_action(&action, &who)));
+        self.log(LogKind::Admin, &tr!("given: {}", "отправлено: {}", "надіслано: {}", describe_action(&action, &who)));
         let _ = self.cmd_tx.send(NetCommand::AdminOrder {
             profile: self.profile(),
             action,
@@ -1165,7 +1196,8 @@ impl AppState {
                 let nickname = net::sanitize_line(&text, net::MAX_NICKNAME_CHARS);
                 if nickname.is_empty() {
                     self.push_alert(tr!("A nickname cannot be empty - nobody was renamed.",
-                        "Ник не может быть пустым, никто не переименован."));
+                        "Ник не может быть пустым, никто не переименован.",
+                        "Нік не може бути порожнім, нікого не перейменовано."));
                     return;
                 }
                 AdminAction::SetNickname { target, nickname }
@@ -1194,16 +1226,17 @@ impl AppState {
     fn apply_admin(&mut self, action: AdminAction, targets_me: bool, target_label: &str) {
         // "you" where the order names the reader, so a line about them is
         // not written in the third person.
-        let who = &if targets_me { tr!("you", "вас") } else { target_label.to_string() };
+        let who = &if targets_me { tr!("you", "вас", "вас") } else { target_label.to_string() };
         // Every order that was actually obeyed, with a time against it -
         // including the ones that say nothing in the chat because nothing
         // on this client changed.
-        self.log(LogKind::Admin, &tr!("carried out: {}", "выполнено: {}", describe_action(&action, who)));
+        self.log(LogKind::Admin, &tr!("carried out: {}", "выполнено: {}", "виконано: {}", describe_action(&action, who)));
         match action {
             AdminAction::DeleteMessage { mid } => {
                 if self.delete_message(&mid) {
                     self.push_system(tr!("A message was deleted by an administrator.",
-                        "Администратор удалил сообщение."));
+                        "Администратор удалил сообщение.",
+                        "Адміністратор видалив повідомлення."));
                 }
             }
             AdminAction::SetNickname { nickname, .. } => {
@@ -1216,12 +1249,14 @@ impl AppState {
                     self.send_announce();
                     self.push_alert(tr!(
                         "An administrator changed your nickname to '{nickname}'.",
-                            "Администратор сменил ваш ник на «{nickname}»."
+                            "Администратор сменил ваш ник на «{nickname}».",
+                            "Адміністратор змінив ваш нік на «{nickname}»."
                     ));
                 } else {
                     self.push_system(tr!(
                         "An administrator changed {who}'s nickname to '{nickname}'.",
-                            "Администратор сменил ник {who} на «{nickname}»."
+                            "Администратор сменил ник {who} на «{nickname}».",
+                            "Адміністратор змінив нік {who} на «{nickname}»."
                     ));
                 }
             }
@@ -1231,11 +1266,13 @@ impl AppState {
                     self.save_config();
                     self.send_announce();
                     self.push_alert(tr!("An administrator changed the colour of your nickname.",
-                        "Администратор сменил цвет вашего ника."));
+                        "Администратор сменил цвет вашего ника.",
+                        "Адміністратор змінив колір вашого ніка."));
                 } else {
                     self.push_system(tr!(
                         "An administrator changed the colour of {who}'s nickname.",
-                            "Администратор сменил цвет ника {who}."
+                            "Администратор сменил цвет ника {who}.",
+                            "Адміністратор змінив колір ніка {who}."
                     ));
                 }
             }
@@ -1244,7 +1281,7 @@ impl AppState {
                 // the line says the same thing the pill will.
                 let named = admin::role(role);
                 let what = named
-                    .map(|role| tr!("the role {} ({})", "роль «{}» ({})", role.label(), role.tag))
+                    .map(|role| tr!("the role {} ({})", "роль «{}» ({})", "роль «{}» ({})", role.label(), role.tag))
                     .unwrap_or_default();
                 if targets_me {
                     // Applied at the source, exactly as a nickname is: the
@@ -1254,16 +1291,16 @@ impl AppState {
                     self.save_config();
                     self.send_announce();
                     match named {
-                        Some(_) => self.push_alert(tr!("An administrator gave you {what}.", "Администратор выдал вам {what}.")),
-                        None => self.push_alert(tr!("An administrator took your role away.", "Администратор снял с вас роль.")),
+                        Some(_) => self.push_alert(tr!("An administrator gave you {what}.", "Администратор выдал вам {what}.", "Адміністратор видав вам {what}.")),
+                        None => self.push_alert(tr!("An administrator took your role away.", "Администратор снял с вас роль.", "Адміністратор зняв з вас роль.")),
                     }
                 } else {
                     match named {
                         Some(_) => self.push_system(tr!(
-                            "An administrator gave {who} {what}.", "Администратор выдал {who} {what}."
+                            "An administrator gave {who} {what}.", "Администратор выдал {who} {what}.", "Адміністратор видав {who} {what}."
                         )),
                         None => self.push_system(tr!(
-                            "An administrator took {who}'s role away.", "Администратор снял роль с {who}."
+                            "An administrator took {who}'s role away.", "Администратор снял роль с {who}.", "Адміністратор зняв роль з {who}."
                         )),
                     }
                 }
@@ -1275,7 +1312,7 @@ impl AppState {
                 let because = if reason.is_empty() {
                     String::new()
                 } else {
-                    tr!(" Reason: {reason}", " Причина: {reason}")
+                    tr!(" Reason: {reason}", " Причина: {reason}", " Причина: {reason}")
                 };
                 if targets_me {
                     self.admin_timeout = Some(AdminTimeout {
@@ -1286,12 +1323,14 @@ impl AppState {
                     self.push_alert(tr!(
                         "An administrator timed you out ({how_long}). You cannot send \
                          messages until it ends.{because}",
-                            "Администратор выдал вам тайм-аут ({how_long}). До его окончания вы не можете писать.{because}"
+                            "Администратор выдал вам тайм-аут ({how_long}). До его окончания вы не можете писать.{because}",
+                            "Адміністратор видав вам тайм-аут ({how_long}). До його завершення ви не можете писати.{because}"
                     ));
                 } else {
                     self.push_system(tr!(
                         "An administrator timed {who} out ({how_long}).{because}",
-                            "Администратор выдал {who} тайм-аут ({how_long}).{because}"
+                            "Администратор выдал {who} тайм-аут ({how_long}).{because}",
+                            "Адміністратор видав {who} тайм-аут ({how_long}).{because}"
                     ));
                 }
             }
@@ -1302,10 +1341,10 @@ impl AppState {
                 let key = cert.key.clone();
                 self.revoked_admins.retain(|id| *id != key);
                 let how_long = if cert.expires == admin::CERT_UNTIL_REVOKED {
-                    tr!("until it is revoked", "до отзыва").to_string()
+                    tr!("until it is revoked", "до отзыва", "до відкликання").to_string()
                 } else {
                     tr!(
-                        "for {}", "на {}",
+                        "for {}", "на {}", "на {}",
                         admin::duration_label(
                             (cert.expires.saturating_sub(cert.issued)) / 1000
                         )
@@ -1319,11 +1358,12 @@ impl AppState {
                     self.push_alert(tr!(
                         "You were made an administrator {how_long}. Right-click a \
                          message for the Admin panel.",
-                            "Вас назначили администратором ({how_long}). Панель администратора открывается правой кнопкой мыши по сообщению."
+                            "Вас назначили администратором ({how_long}). Панель администратора открывается правой кнопкой мыши по сообщению.",
+                            "Вас призначили адміністратором ({how_long}). Панель адміністратора відкривається правою кнопкою миші на повідомленні."
                     ));
                 } else {
                     self.push_system(tr!(
-                        "{} was made an administrator {how_long}.", "{} теперь администратор ({how_long}).",
+                        "{} was made an administrator {how_long}.", "{} теперь администратор ({how_long}).", "{} тепер адміністратор ({how_long}).",
                         cert.name
                     ));
                 }
@@ -1336,7 +1376,7 @@ impl AppState {
                 let because = if reason.is_empty() {
                     String::new()
                 } else {
-                    tr!(" Reason: {reason}", " Причина: {reason}")
+                    tr!(" Reason: {reason}", " Причина: {reason}", " Причина: {reason}")
                 };
                 if targets_me {
                     self.admin_cert = None;
@@ -1347,18 +1387,21 @@ impl AppState {
                         self.push_system(tr!(
                             "An order removed your appointment, which the root \
                              administrator does not have.{because}",
-                                "Пришла команда снять вас с должности, но у главного администратора её и нет.{because}"
+                                "Пришла команда снять вас с должности, но у главного администратора её и нет.{because}",
+                                "Надійшла команда зняти вас з посади, але головний адміністратор її й не має.{because}"
                         ));
                     } else {
                         self.push_alert(tr!(
                             "You are no longer an administrator.{because}",
-                                "Вы больше не администратор.{because}"
+                                "Вы больше не администратор.{because}",
+                                "Ви більше не адміністратор.{because}"
                         ));
                     }
                 } else {
                     self.push_system(tr!(
                         "{who} is no longer an administrator.{because}",
-                            "{who} больше не администратор.{because}"
+                            "{who} больше не администратор.{because}",
+                            "{who} більше не адміністратор.{because}"
                     ));
                 }
                 self.save_config();
@@ -1369,18 +1412,20 @@ impl AppState {
                 let because = if reason.is_empty() {
                     String::new()
                 } else {
-                    tr!(" Reason: {reason}", " Причина: {reason}")
+                    tr!(" Reason: {reason}", " Причина: {reason}", " Причина: {reason}")
                 };
                 if targets_me {
                     self.admin_timeout = None;
                     self.push_system(tr!(
                         "An administrator lifted your timeout.{because}",
-                            "Администратор снял ваш тайм-аут.{because}"
+                            "Администратор снял ваш тайм-аут.{because}",
+                            "Адміністратор зняв ваш тайм-аут.{because}"
                     ));
                 } else {
                     self.push_system(tr!(
                         "An administrator lifted {who}'s timeout.{because}",
-                            "Администратор снял тайм-аут с {who}.{because}"
+                            "Администратор снял тайм-аут с {who}.{because}",
+                            "Адміністратор зняв тайм-аут з {who}.{because}"
                     ));
                 }
             }
@@ -1526,7 +1571,7 @@ impl AppState {
             return;
         }
         self.ui.set_update_busy(true);
-        self.update_progress(&tr!("Asking GitHub for the newest build...", "Проверяем новую версию на GitHub..."));
+        self.update_progress(&tr!("Asking GitHub for the newest build...", "Проверяем новую версию на GitHub...", "Перевіряємо нову версію на GitHub..."));
         let prerelease = self.ui.get_update_prerelease();
         let auto_install = self.ui.get_auto_update_install();
 
@@ -1539,6 +1584,7 @@ impl AppState {
                         let text = tr!(
                             "Up to date: version {} is the newest there is.",
                                 "Обновлений нет: {} — самая новая версия.",
+                                "Оновлень немає: {} — найновіша версія.",
                             update::CURRENT_VERSION
                         );
                         if manual {
@@ -1550,8 +1596,8 @@ impl AppState {
                     }
                     Ok(Some(found)) => {
                         state.ui.set_update_available(true);
-                        state.ui.set_update_version(tr!("version {}", "версию {}", found.version).into());
-                        state.update_note(tr!("Update: {}.", "Обновление: {}.", found.summary()));
+                        state.ui.set_update_version(tr!("version {}", "версию {}", "версію {}", found.version).into());
+                        state.update_note(tr!("Update: {}.", "Обновление: {}.", "Оновлення: {}.", found.summary()));
                         // The chat gets the short version; the line in
                         // Settings has room for what the release says it is.
                         state.update_progress(&found.details());
@@ -1564,7 +1610,7 @@ impl AppState {
                         }
                     }
                     Err(err) => {
-                        let text = tr!("Could not check for updates: {err:#}", "Не удалось проверить обновления: {err:#}");
+                        let text = tr!("Could not check for updates: {err:#}", "Не удалось проверить обновления: {err:#}", "Не вдалося перевірити оновлення: {err:#}");
                         if manual {
                             state.update_warn(text);
                         } else {
@@ -1585,7 +1631,8 @@ impl AppState {
         }
         let Some(found) = self.pending_update.clone() else {
             self.update_warn(tr!("There is nothing to install - check for updates first.",
-                "Устанавливать нечего, сначала проверьте обновления."));
+                "Устанавливать нечего, сначала проверьте обновления.",
+                "Встановлювати нічого, спершу перевірте оновлення."));
             return;
         };
         // Asked before the download rather than after it: a copy running
@@ -1593,13 +1640,13 @@ impl AppState {
         // that out thirty megabytes later is a waste of somebody's
         // connection.
         if let Err(err) = update::can_replace_self() {
-            self.update_warn(tr!("{err:#} The release is at {}", "{err:#} Релиз лежит здесь: {}", found.page_url));
+            self.update_warn(tr!("{err:#} The release is at {}", "{err:#} Релиз лежит здесь: {}", "{err:#} Реліз лежить тут: {}", found.page_url));
             return;
         }
 
         self.ui.set_update_busy(true);
         self.update_note(tr!(
-            "Fetching version {} ({})...", "Скачиваем версию {} ({})...",
+            "Fetching version {} ({})...", "Скачиваем версию {} ({})...", "Завантажуємо версію {} ({})...",
             found.version, found.asset_name
         ));
 
@@ -1618,13 +1665,13 @@ impl AppState {
                     next_report = done + 1024 * 1024;
                     let text = if total > 0 {
                         tr!(
-                            "Fetching version {label}: {}% ({} of {})", "Скачиваем версию {label}: {}% ({} из {})",
+                            "Fetching version {label}: {}% ({} of {})", "Скачиваем версию {label}: {}% ({} из {})", "Завантажуємо версію {label}: {}% ({} з {})",
                             done * 100 / total,
                             human_bytes(done),
                             human_bytes(total)
                         )
                     } else {
-                        tr!("Fetching version {label}: {} so far", "Скачиваем версию {label}: уже {}", human_bytes(done))
+                        tr!("Fetching version {label}: {} so far", "Скачиваем версию {label}: уже {}", "Завантажуємо версію {label}: вже {}", human_bytes(done))
                     };
                     post_update_progress(text);
                 })?;
@@ -1637,15 +1684,16 @@ impl AppState {
                     state.ui.set_update_busy(false);
                     state.ui.set_update_available(false);
                     state.ui.set_update_ready(true);
-                    state.ui.set_update_version(tr!("Version {version}", "Версия {version}").into());
+                    state.ui.set_update_version(tr!("Version {version}", "Версия {version}", "Версія {version}").into());
                     state.update_note(tr!(
                         "Version {version} is in place - restart to run it.",
-                            "Версия {version} установлена, перезапустите приложение."
+                            "Версия {version} установлена, перезапустите приложение.",
+                            "Версію {version} встановлено, перезапустіть застосунок."
                     ));
                 }
                 Err(err) => {
                     state.ui.set_update_busy(false);
-                    state.update_warn(tr!("Update failed: {err:#}", "Не удалось обновиться: {err:#}"));
+                    state.update_warn(tr!("Update failed: {err:#}", "Не удалось обновиться: {err:#}", "Не вдалося оновитися: {err:#}"));
                 }
             },
         );
@@ -1676,7 +1724,7 @@ impl AppState {
             _ => format!("https://github.com/{}/releases/latest", update::REPO),
         };
         color::copy_to_clipboard(&link);
-        self.update_progress(&tr!("Copied: {link}", "Скопировано: {link}"));
+        self.update_progress(&tr!("Copied: {link}", "Скопировано: {link}", "Скопійовано: {link}"));
     }
 
     /// Takes one message out of the chat, wherever it is in the history.
@@ -1728,6 +1776,7 @@ impl AppState {
             self.push_system(tr!(
                 "You can only change your Peer ID once per minute. Try again in {}s.",
                     "Менять Peer ID можно раз в минуту. Попробуйте через {} с.",
+                    "Змінювати Peer ID можна раз на хвилину. Спробуйте через {} с.",
                 remaining.as_secs() + 1
             ));
             return;
@@ -1762,7 +1811,7 @@ impl AppState {
         if !text.is_empty() && parsed.is_none() {
             // Only reachable from a hand-edited config file; the recorder
             // can't produce an unparseable bind.
-            self.ui.set_hotkey_status(tr!("'{text}' is not a valid bind.", "«{text}» — недопустимое сочетание клавиш.").into());
+            self.ui.set_hotkey_status(tr!("'{text}' is not a valid bind.", "«{text}» — недопустимое сочетание клавиш.", "«{text}» — неприпустиме сполучення клавіш.").into());
             return;
         }
 
@@ -1774,12 +1823,13 @@ impl AppState {
     /// Handles one key press from the Settings-tab recorder. Returns whether
     /// a bind was actually captured, so the UI knows when to stop recording.
     fn record_bind(&mut self, text: &str, ctrl: bool, alt: bool, shift: bool, meta: bool) -> bool {
-        match keybind::Bind::from_key_event(text, ctrl, alt, shift, meta) {
+        match keybind::Bind::from_key_event(text, shortcuts::pressed_key(), ctrl, alt, shift, meta) {
             keybind::Capture::Incomplete => false,
             keybind::Capture::MissingModifier => {
                 self.ui
                     .set_hotkey_status(tr!("Hold Ctrl, Alt, Shift or Super too - a bare key can't be a global bind.",
-                        "Зажмите также Ctrl, Alt, Shift или Super: одна клавиша не может быть глобальным сочетанием.").into());
+                        "Зажмите также Ctrl, Alt, Shift или Super: одна клавиша не может быть глобальным сочетанием.",
+                        "Затисніть також Ctrl, Alt, Shift або Super: одна клавіша не може бути глобальним сполученням.").into());
                 false
             }
             keybind::Capture::Bind(bind) => {
@@ -1803,7 +1853,8 @@ impl AppState {
             if now < until {
                 let remaining = (until - now).as_secs() + 1;
                 self.push_system(tr!("You're sending messages too fast. Timeout: {remaining}s.",
-                    "Вы пишете слишком быстро. Подождите {remaining} с."));
+                    "Вы пишете слишком быстро. Подождите {remaining} с.",
+                    "Ви пишете надто швидко. Зачекайте {remaining} с."));
                 return false;
             } else {
                 self.timeout_until = None;
@@ -1819,6 +1870,7 @@ impl AppState {
             self.push_system(tr!(
                 "You're sending messages too fast. Timeout: {}s.",
                     "Вы пишете слишком быстро. Подождите {} с.",
+                    "Ви пишете надто швидко. Зачекайте {} с.",
                 RATE_LIMIT_TIMEOUT.as_secs()
             ));
             return false;
@@ -1878,6 +1930,7 @@ impl AppState {
             self.push_system(tr!(
                 "Message is too long ({typed} of {} characters). Nothing was sent.",
                     "Сообщение слишком длинное ({typed} из {} символов). Оно не отправлено.",
+                    "Повідомлення задовге ({typed} з {} символів). Його не надіслано.",
                 net::MAX_MESSAGE_CHARS
             ));
             return;
@@ -1975,32 +2028,33 @@ impl AppState {
 /// scanned, not read.
 fn describe_action(action: &AdminAction, who: &str) -> String {
     match action {
-        AdminAction::DeleteMessage { mid } => tr!("delete message {mid}", "удалить сообщение {mid}"),
-        AdminAction::SetNickname { nickname, .. } => tr!("rename {who} to '{nickname}'", "переименовать {who} в «{nickname}»"),
+        AdminAction::DeleteMessage { mid } => tr!("delete message {mid}", "удалить сообщение {mid}", "видалити повідомлення {mid}"),
+        AdminAction::SetNickname { nickname, .. } => tr!("rename {who} to '{nickname}'", "переименовать {who} в «{nickname}»", "перейменувати {who} на «{nickname}»"),
         AdminAction::SetNickColor { color, .. } => {
             tr!("recolour {who}'s nickname to #{color:06x}",
-                "сменить цвет ника {who} на #{color:06x}")
+                "сменить цвет ника {who} на #{color:06x}",
+                "змінити колір ніка {who} на #{color:06x}")
         }
         AdminAction::SetRole { role, .. } if role.is_empty() => {
-            tr!("take {who}'s role away", "снять роль с {who}")
+            tr!("take {who}'s role away", "снять роль с {who}", "зняти роль з {who}")
         }
-        AdminAction::SetRole { role, .. } => tr!("give {who} the role {role}", "назначить для {who} роль {role}"),
+        AdminAction::SetRole { role, .. } => tr!("give {who} the role {role}", "назначить для {who} роль {role}", "призначити для {who} роль {role}"),
         AdminAction::Timeout { seconds, reason, .. } => tr!(
-            "time {who} out ({}){}", "тайм-аут для {who} ({}){}",
+            "time {who} out ({}){}", "тайм-аут для {who} ({}){}", "тайм-аут для {who} ({}){}",
             admin::duration_label(*seconds),
-            if reason.is_empty() { String::new() } else { tr!(", reason: {reason}", ", причина: {reason}") },
+            if reason.is_empty() { String::new() } else { tr!(", reason: {reason}", ", причина: {reason}", ", причина: {reason}") },
         ),
-        AdminAction::ClearTimeout { .. } => tr!("lift {who}'s timeout", "снять тайм-аут с {who}"),
+        AdminAction::ClearTimeout { .. } => tr!("lift {who}'s timeout", "снять тайм-аут с {who}", "зняти тайм-аут з {who}"),
         AdminAction::GrantAdmin { cert } => tr!(
-            "make {} an administrator ({})", "назначить {} администратором ({})",
+            "make {} an administrator ({})", "назначить {} администратором ({})", "призначити {} адміністратором ({})",
             cert.name,
             if cert.expires == admin::CERT_UNTIL_REVOKED {
-                tr!("until revoked", "до отзыва").to_string()
+                tr!("until revoked", "до отзыва", "до відкликання").to_string()
             } else {
                 admin::duration_label((cert.expires.saturating_sub(cert.issued)) / 1000)
             },
         ),
-        AdminAction::RevokeAdmin { .. } => tr!("remove {who} as administrator", "снять {who} с должности администратора"),
+        AdminAction::RevokeAdmin { .. } => tr!("remove {who} as administrator", "снять {who} с должности администратора", "зняти {who} з посади адміністратора"),
     }
 }
 
@@ -2057,9 +2111,9 @@ fn post_update_progress(text: String) {
 /// stops at megabytes.
 fn human_bytes(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
-        tr!("{:.1} MB", "{:.1} МБ", bytes as f64 / (1024.0 * 1024.0))
+        tr!("{:.1} MB", "{:.1} МБ", "{:.1} МБ", bytes as f64 / (1024.0 * 1024.0))
     } else {
-        tr!("{} kB", "{} КБ", bytes / 1024)
+        tr!("{} kB", "{} КБ", "{} КБ", bytes / 1024)
     }
 }
 
@@ -2267,6 +2321,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     i18n::set_language(&cfg.language);
     let ui = AppWindow::new()?;
+    shortcuts::install(ui.window());
 
     ui.set_nickname(cfg.nickname.clone().into());
     ui.set_nick_color(u32_to_color(cfg.nick_color));
@@ -2285,7 +2340,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_auto_update_install(cfg.auto_update_install);
     ui.set_update_prerelease(cfg.update_prerelease);
     ui.set_sound_enabled(cfg.sound_enabled);
-    ui.set_sound_only_me(cfg.sound_only_me);
+    ui.set_sound_only_me(!cfg.sound_every_ping);
     ui.set_sound_volume(cfg.sound_volume.clamp(0.0, 1.0));
     // The ceiling the counter beside the message box counts up to, so the
     // limit lives in one place (net::MAX_MESSAGE_CHARS) rather than in both
@@ -2310,7 +2365,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Every launch starts in no group at all: there is no room anybody lands
     // in by default, so until the user creates or joins one the chat is read
     // -only and says so.
-    ui.set_room(tr!("none", "нет").into());
+    ui.set_room(tr!("none", "нет", "немає").into());
     ui.set_in_group(false);
 
     // Resolve the identity before the network starts. A first run has no key
@@ -2471,20 +2526,23 @@ fn main() -> Result<(), slint::PlatformError> {
         scroll_timer: slint::Timer::default(),
         player: sound::Player::start(),
         sound_id: cfg.sound_id.clone(),
+        seen_news: cfg.seen_news.clone(),
         binds,
         focus,
     }));
     APP.with(|cell| *cell.borrow_mut() = Some(state.clone()));
     state.borrow().show_language();
+    state.borrow().show_news();
     state.borrow_mut().refresh_sounds();
 
-    state.borrow_mut().push_system(tr!("Starting Internet P2P (iroh + relay)...", "Запускаем P2P-сеть (iroh + relay)..."));
+    state.borrow_mut().push_system(tr!("Starting Internet P2P (iroh + relay)...", "Запускаем P2P-сеть (iroh + relay)...", "Запускаємо P2P-мережу (iroh + relay)..."));
     // Says which of the two builds this is, since the difference is
     // otherwise invisible until a message is right-clicked.
     if admin::is_root() {
         state.borrow_mut().push_system(
             tr!("Root administrator build - right-click a message for the Admin panel.",
-                "Сборка главного администратора. Панель администратора открывается правой кнопкой мыши по сообщению."),
+                "Сборка главного администратора. Панель администратора открывается правой кнопкой мыши по сообщению.",
+                "Збірка головного адміністратора. Панель адміністратора відкривається правою кнопкою миші на повідомленні."),
         );
     }
     // Said before anything else can scroll it away: it is the reason the
@@ -2502,7 +2560,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if just_updated {
         state
             .borrow_mut()
-            .push_system(tr!("Updated: now running version {}.", "Обновлено: запущена версия {}.", update::CURRENT_VERSION));
+            .push_system(tr!("Updated: now running version {}.", "Обновлено: запущена версия {}.", "Оновлено: запущено версію {}.", update::CURRENT_VERSION));
     }
 
     // The check at startup, a few seconds in: the window is up by then and
@@ -2651,12 +2709,13 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_admin_rename(move |author_id, author| {
             state.borrow_mut().open_admin_dialog(
                 PendingAdmin::Rename { target: author_id.to_string() },
-                tr!("Change {author}'s nickname", "Сменить ник {author}"),
+                tr!("Change {author}'s nickname", "Сменить ник {author}", "Змінити нік {author}"),
                 tr!("The new nickname is applied on their own client and \
                  announced to the group.",
-                    "Новый ник применится у самого пользователя, и его увидит вся группа."),
-                tr!("New nickname", "Новый ник"),
-                tr!("Rename", "Сменить"),
+                    "Новый ник применится у самого пользователя, и его увидит вся группа.",
+                    "Новий нік застосується в самого користувача, і його побачить уся група."),
+                tr!("New nickname", "Новый ник", "Новий нік"),
+                tr!("Rename", "Сменить", "Змінити"),
             );
         });
     }
@@ -2667,12 +2726,13 @@ fn main() -> Result<(), slint::PlatformError> {
             let how_long = admin::duration_label(seconds);
             state.borrow_mut().open_admin_dialog(
                 PendingAdmin::Timeout { target: author_id.to_string(), seconds },
-                tr!("Time {author} out ({how_long})", "Тайм-аут для {author} ({how_long})"),
+                tr!("Time {author} out ({how_long})", "Тайм-аут для {author} ({how_long})", "Тайм-аут для {author} ({how_long})"),
                 tr!("A reason is optional. It is shown to everyone in the group, \
                  and to the person timed out.",
-                    "Причину указывать необязательно. Её увидят вся группа и сам пользователь."),
-                tr!("Reason (optional)", "Причина (необязательно)"),
-                tr!("Time out", "Выдать"),
+                    "Причину указывать необязательно. Её увидят вся группа и сам пользователь.",
+                    "Причину вказувати необов'язково. Її побачать уся група та сам користувач."),
+                tr!("Reason (optional)", "Причина (необязательно)", "Причина (необов'язково)"),
+                tr!("Time out", "Выдать", "Видати"),
             );
         });
     }
@@ -2681,11 +2741,12 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_admin_untimeout(move |author_id, author| {
             state.borrow_mut().open_admin_dialog(
                 PendingAdmin::Untimeout { target: author_id.to_string() },
-                tr!("Remove {author}'s timeout", "Снять тайм-аут с {author}"),
+                tr!("Remove {author}'s timeout", "Снять тайм-аут с {author}", "Зняти тайм-аут з {author}"),
                 tr!("A reason is optional, and is shown to everyone in the group.",
-                    "Причину указывать необязательно, её увидит вся группа."),
-                tr!("Reason (optional)", "Причина (необязательно)"),
-                tr!("Remove timeout", "Снять"),
+                    "Причину указывать необязательно, её увидит вся группа.",
+                    "Причину вказувати необов'язково, її побачить уся група."),
+                tr!("Reason (optional)", "Причина (необязательно)", "Причина (необов'язково)"),
+                tr!("Remove timeout", "Снять", "Зняти"),
             );
         });
     }
@@ -2705,7 +2766,8 @@ fn main() -> Result<(), slint::PlatformError> {
             ) else {
                 state.push_alert(
                     tr!("Only the root administrator can appoint administrators.",
-                        "Назначать администраторов может только главный администратор (root)."),
+                        "Назначать администраторов может только главный администратор (root).",
+                        "Призначати адміністраторів може лише головний адміністратор (root)."),
                 );
                 return;
             };
@@ -2717,12 +2779,13 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_admin_revoke(move |author_id, author| {
             state.borrow_mut().open_admin_dialog(
                 PendingAdmin::Unadmin { target: author_id.to_string() },
-                tr!("Remove {author} as administrator", "Снять {author} с должности администратора"),
+                tr!("Remove {author} as administrator", "Снять {author} с должности администратора", "Зняти {author} з посади адміністратора"),
                 tr!("Their Admin panel closes at once. A reason is optional, and \
                  is shown to everyone in the group.",
-                    "Панель администратора закроется у пользователя сразу. Причину указывать необязательно, её увидит вся группа."),
-                tr!("Reason (optional)", "Причина (необязательно)"),
-                tr!("Remove", "Снять"),
+                    "Панель администратора закроется у пользователя сразу. Причину указывать необязательно, её увидит вся группа.",
+                    "Панель адміністратора закриється в користувача одразу. Причину вказувати необов'язково, її побачить уся група."),
+                tr!("Reason (optional)", "Причина (необязательно)", "Причина (необов'язково)"),
+                tr!("Remove", "Снять", "Зняти"),
             );
         });
     }
@@ -2760,7 +2823,8 @@ fn main() -> Result<(), slint::PlatformError> {
             // first run, nothing at all).
             let Some(room) = state.room.clone() else {
                 state.push_alert(tr!("Join a group first - an invite code is a code for one group.",
-                    "Сначала войдите в группу: код приглашения ведёт в конкретную группу."));
+                    "Сначала войдите в группу: код приглашения ведёт в конкретную группу.",
+                    "Спершу увійдіть до групи: код запрошення веде до конкретної групи."));
                 return;
             };
             let ticket = net::invite_ticket_for_room(&room);
@@ -2768,7 +2832,8 @@ fn main() -> Result<(), slint::PlatformError> {
             color::copy_to_clipboard(&ticket);
             state.push_system(tr!(
                 "Invite code for '{room}' copied to clipboard. Send it to a friend.",
-                    "Код приглашения в «{room}» скопирован. Отправьте его другу."
+                    "Код приглашения в «{room}» скопирован. Отправьте его другу.",
+                    "Код запрошення до «{room}» скопійовано. Надішліть його другові."
             ));
         });
     }
@@ -2849,10 +2914,12 @@ fn main() -> Result<(), slint::PlatformError> {
             state.save_config();
             state.push_system(if v {
                 tr!("X11 overlay mode will be used after a restart.",
-                    "Режим оверлея X11 включится после перезапуска.")
+                    "Режим оверлея X11 включится после перезапуска.",
+                    "Режим оверлея X11 увімкнеться після перезапуску.")
             } else {
                 tr!("Native Wayland mode will be used after a restart.",
-                    "Обычный режим Wayland включится после перезапуска.")
+                    "Обычный режим Wayland включится после перезапуска.",
+                    "Звичайний режим Wayland увімкнеться після перезапуску.")
             });
         });
     }
@@ -2876,7 +2943,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let mut state = state.borrow_mut();
             let id = state.ui.get_peer_id().to_string();
             color::copy_to_clipboard(&id);
-            state.push_system(tr!("Peer ID copied to clipboard.", "Peer ID скопирован."));
+            state.push_system(tr!("Peer ID copied to clipboard.", "Peer ID скопирован.", "Peer ID скопійовано."));
         });
     }
     {
@@ -2948,6 +3015,10 @@ fn main() -> Result<(), slint::PlatformError> {
             state.ui.set_update_prerelease(v);
             state.save_config();
         });
+    }
+    {
+        let state = state.clone();
+        ui.on_news_closed(move || state.borrow_mut().news_closed());
     }
     // --- language and ping sounds ---
     {

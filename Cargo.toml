@@ -1,6 +1,6 @@
 [package]
 name = "p2p-chat"
-version = "1.7.1"
+version = "1.8.0"
 edition = "2024"
 build = "build.rs"
 
@@ -9,7 +9,9 @@ slint-build = "1.19"
 
 [dependencies]
 # GUI (Material You design, winit backend covers Windows + X11/Wayland)
-slint = "1.19"
+# Pinned to 1.19 because of the feature: it hands out winit's own key events
+# (see src/shortcuts.rs), and Slint may change it between minor versions.
+slint = { version = "~1.19", features = ["unstable-winit-030"] }
 arboard = "3"
 
 # Serialization
@@ -106,3 +108,6 @@ strip = true
 iroh-relay = { path = "vendor/iroh-relay-0.35.0" }
 iroh = { path = "vendor/iroh-0.35.0" }
 iroh-gossip = { path = "vendor/iroh-gossip-0.35.0" }
+# Text layout for Slint, patched to draw emoji in colour (see "CDB patch" in
+# src/shape/mod.rs). Must stay the version Slint asks for.
+parley = { path = "vendor/parley-0.12.0" }

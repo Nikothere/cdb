@@ -4646,7 +4646,7 @@ dependencies = [
 
 [[package]]
 name = "p2p-chat"
-version = "1.7.1"
+version = "1.8.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4714,8 +4714,6 @@ dependencies = [
 [[package]]
 name = "parley"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61bd0c0c1737f0b3d3726dc06b225083af213b61913e4fbae1670613a106c6ce"
 dependencies = [
  "fontique",
  "hashbrown 0.17.2",
@@ -6214,6 +6212,7 @@ dependencies = [
  "const-field-offset",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",

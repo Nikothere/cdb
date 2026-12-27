@@ -87,8 +87,8 @@ msgstr "Записать"
 msgid "Clear"
 msgstr "Очистить"
 
-msgid "On KDE the bind is registered with the desktop's own shortcut service, so it works while any application is focused - it also shows up in System Settings > Shortcuts as 'CDB Chat'. Elsewhere the app grabs the key itself (Windows, X11); inside a Wayland session that only fires while an X11 window is focused, so there bind a desktop shortcut to 'p2p-chat --focus' instead - it raises this window, and starts the app if it isn't running."
-msgstr "В KDE сочетание регистрируется в самой системе и работает в любом приложении. Его видно в Параметры системы > Комбинации клавиш под именем «CDB Chat». В Windows и X11 приложение перехватывает клавиши само. В других сеансах Wayland это работает, только пока активно окно X11, поэтому там назначьте системное сочетание на команду «p2p-chat --focus»: она откроет это окно, а если приложение не запущено, запустит его."
+msgid "On KDE the bind is registered with the desktop's own shortcut service, so it works while any application is focused - it also shows up in System Settings > Shortcuts as 'CDB Chat'. On GNOME it becomes a custom shortcut of the same name in Settings > Keyboard, which also starts the app if it isn't running. Elsewhere the app grabs the key itself (Windows, X11); inside any other Wayland session that only fires while an X11 window is focused, so there bind a desktop shortcut to 'p2p-chat --focus' instead - it raises this window, and starts the app if it isn't running."
+msgstr "В KDE сочетание регистрируется в самой системе и работает в любом приложении. Его видно в Параметры системы > Комбинации клавиш под именем «CDB Chat». В GNOME оно становится пользовательской комбинацией с тем же именем в Настройках > Клавиатура и ещё запускает приложение, если оно закрыто. В Windows и X11 приложение перехватывает клавиши само. В других сеансах Wayland это работает, только пока активно окно X11, поэтому там назначьте системное сочетание на команду «p2p-chat --focus»: она откроет это окно, а если приложение не запущено, запустит его."
 
 msgid "Updates"
 msgstr "Обновления"
@@ -350,3 +350,9 @@ msgstr "Удалить"
 
 msgid "WAV, MP3, OGG or FLAC, up to 20 MB; the first 10 seconds are played. Your own messages make no sound."
 msgstr "WAV, MP3, OGG или FLAC до 20 МБ, играют первые 10 секунд. На ваши собственные сообщения звука нет."
+
+msgid "What's new in {}"
+msgstr "Что нового в {}"
+
+msgid "Got it"
+msgstr "Понятно"

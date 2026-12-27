@@ -66,7 +66,7 @@ is a log line nobody touched*.
 
 A sound is played when a message names somebody in the group with `@` — see
 **Settings → Ping sounds** for the switch, the volume, a **Test** button and
-*Only when it is me*. The user's own messages make no sound, and a new ping
+*Only when it is me*, which is on by default. The user's own messages make no sound, and a new ping
 cuts off the one before it rather than queueing behind it.
 
 Three sounds come with the app (`sounds/`, compiled in). **Add a sound…**
@@ -78,12 +78,18 @@ updates itself must not start needing a library the machine does not have.
 
 ## Language
 
-English or Russian, switched at the top of Settings while the app is running.
+English, Russian or Ukrainian, switched at the top of Settings while the app is running.
 Text in the `.slint` files goes through `@tr` and
-`lang/ru/LC_MESSAGES/p2p-chat.po` (a test fails if a line is missing there);
-text written by Rust goes through `tr!` in `src/i18n.rs`, both versions side by
+`lang/<code>/LC_MESSAGES/p2p-chat.po` (a test fails if a line is missing there);
+text written by Rust goes through `tr!` in `src/i18n.rs`, every version side by
 side. It is only what this client shows: nothing translated goes on the wire,
-so the two languages, and versions 1.6 to 1.7.1, talk to each other as before.
+so the languages, and versions 1.6 to 1.8, talk to each other as before.
+
+## What's new
+
+The first time a release is run, a window lists what it brought. The text is in
+`src/news.rs`; `Config::seen_news` remembers the release whose window was
+closed. For a new release, change `VERSION` there and the list with it.
 
 ## Updating itself
 

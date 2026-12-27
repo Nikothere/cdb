@@ -7,6 +7,8 @@
 //! actually work here and keeps its status in a form the UI can show.
 
 mod bind;
+#[cfg(target_os = "linux")]
+mod gnome;
 mod grab;
 #[cfg(target_os = "linux")]
 mod kde;
@@ -42,26 +44,29 @@ impl Status {
     /// One line for the Settings tab.
     pub fn message(&self) -> String {
         let named = |mechanism: &str| match mechanism {
-            "KDE global shortcut" => tr!("KDE global shortcut", "комбинации клавиш KDE"),
-            "system hotkey" => tr!("system hotkey", "системное сочетание"),
-            "X11 key grab" => tr!("X11 key grab", "перехват клавиш X11"),
+            "KDE global shortcut" => tr!("KDE global shortcut", "комбинации клавиш KDE", "комбінації клавіш KDE"),
+            "GNOME shortcut" => tr!("GNOME shortcut", "комбинации клавиш GNOME", "комбінації клавіш GNOME"),
+            "system hotkey" => tr!("system hotkey", "системное сочетание", "системне сполучення"),
+            "X11 key grab" => tr!("X11 key grab", "перехват клавиш X11", "перехоплення клавіш X11"),
             other => other.to_string(),
         };
         match self {
-            Status::Cleared => tr!("No bind set.", "Сочетание не задано.").into(),
+            Status::Cleared => tr!("No bind set.", "Сочетание не задано.", "Сполучення не задано.").into(),
             Status::Active { bind, mechanism } => {
                 let mechanism = named(mechanism);
-                tr!("Active: {bind} - via {mechanism}.", "Работает: {bind} (через {mechanism}).")
+                tr!("Active: {bind} - via {mechanism}.", "Работает: {bind} (через {mechanism}).", "Працює: {bind} (через {mechanism}).")
             }
             Status::Failed { bind, mechanism, reason } => {
                 let mechanism = named(mechanism);
                 tr!("{bind} could not be registered ({mechanism}): {reason}.",
-                    "Не удалось включить {bind} ({mechanism}): {reason}.")
+                    "Не удалось включить {bind} ({mechanism}): {reason}.",
+                    "Не вдалося ввімкнути {bind} ({mechanism}): {reason}.")
             }
             Status::Unsupported => {
                 tr!("No way to register a global bind on this system. Bind a shortcut to \
                  'p2p-chat --focus' instead.",
-                    "В этой системе нельзя включить глобальное сочетание. Назначьте сочетание на команду «p2p-chat --focus».")
+                    "В этой системе нельзя включить глобальное сочетание. Назначьте сочетание на команду «p2p-chat --focus».",
+                    "У цій системі не можна ввімкнути глобальне сполучення. Призначте сполучення на команду «p2p-chat --focus».")
                     .into()
             }
         }
@@ -81,6 +86,11 @@ impl Binds {
         // Preferred wherever it exists: it's the only mechanism that works
         // under a Wayland compositor, and it works under X11 too.
         if let Some(backend) = kde::KdeBinds::connect(on_activate.clone()) {
+            return Self { backend: Some(Box::new(backend)), status: Status::Cleared };
+        }
+
+        #[cfg(target_os = "linux")]
+        if let Some(backend) = gnome::GnomeBinds::connect() {
             return Self { backend: Some(Box::new(backend)), status: Status::Cleared };
         }
 

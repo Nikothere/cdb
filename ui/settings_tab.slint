@@ -90,14 +90,15 @@ export component SettingsTab inherits ScrollView {
         spacing: Metrics.gap-md;
         alignment: start;
 
-        // In both languages at once: whoever needs this switch is the one
-        // who cannot read the other.
+        // In every language at once: whoever needs this switch is the one
+        // who cannot read the current one.
         HorizontalLayout {
             spacing: Metrics.gap-sm;
             alignment: start;
-            Text { text: "Language / Язык:"; color: Palette.foreground; vertical-alignment: center; }
+            Text { text: "Language / Язык / Мова:"; color: Palette.foreground; vertical-alignment: center; }
             M3SegmentedItem { text: "English"; selected: root.language == "en"; clicked => { root.language-picked("en"); } }
             M3SegmentedItem { text: "Русский"; selected: root.language == "ru"; clicked => { root.language-picked("ru"); } }
+            M3SegmentedItem { text: "Українська"; selected: root.language == "uk"; clicked => { root.language-picked("uk"); } }
         }
 
         Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
@@ -433,7 +434,7 @@ export component SettingsTab inherits ScrollView {
             wrap: word-wrap;
         }
         Text {
-            text: @tr("On KDE the bind is registered with the desktop's own shortcut service, so it works while any application is focused - it also shows up in System Settings > Shortcuts as 'CDB Chat'. Elsewhere the app grabs the key itself (Windows, X11); inside a Wayland session that only fires while an X11 window is focused, so there bind a desktop shortcut to 'p2p-chat --focus' instead - it raises this window, and starts the app if it isn't running.");
+            text: @tr("On KDE the bind is registered with the desktop's own shortcut service, so it works while any application is focused - it also shows up in System Settings > Shortcuts as 'CDB Chat'. On GNOME it becomes a custom shortcut of the same name in Settings > Keyboard, which also starts the app if it isn't running. Elsewhere the app grabs the key itself (Windows, X11); inside any other Wayland session that only fires while an X11 window is focused, so there bind a desktop shortcut to 'p2p-chat --focus' instead - it raises this window, and starts the app if it isn't running.");
             font-size: 9.5px;
             color: Palette.foreground.with-alpha(0.5);
             wrap: word-wrap;

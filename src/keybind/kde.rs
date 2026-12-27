@@ -123,14 +123,15 @@ impl Backend for KdeBinds {
             return match self.component_is_active() {
                 true => Ok(()),
                 false => Err(tr!("the desktop registered the key but did not arm it",
-                    "система приняла сочетание, но не включила его").into()),
+                    "система приняла сочетание, но не включила его",
+                    "система прийняла сполучення, але не ввімкнула його").into()),
             };
         }
         // KGlobalAccel refused the key, which in practice means something
         // else already owns it. Name the culprit if we can.
         Err(match holder_of(&root, bind.qt_code()) {
-            Some(owner) => tr!("already used by {owner}", "уже занято: {owner}"),
-            None => tr!("already used by another application", "уже занято другим приложением").into(),
+            Some(owner) => tr!("already used by {owner}", "уже занято: {owner}", "вже зайнято: {owner}"),
+            None => tr!("already used by another application", "уже занято другим приложением", "вже зайнято іншим застосунком").into(),
         })
     }
 
