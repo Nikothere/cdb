@@ -37,7 +37,13 @@ pub fn same_nick(a: &str, b: &str) -> bool {
     }
 }
 
-/// The `@token` the message box is in the middle of, as `(byte offset of the
+/// Whether a reply's quote (`Nickname: what they said`) is of something `nick`
+/// said. A reply counts as a mention of whoever it answers.
+pub fn answers(quote: &str, nick: &str) -> bool {
+    !nick.is_empty() && starts_with_ci(quote, nick).is_some_and(|len| quote[len..].starts_with(": "))
+}
+
+/// The `` the message box is in the middle of, as `(byte offset of the
 /// `@`, what has been typed after it)`.
 ///
 /// Only a token at the very end of the input counts: that is where typing
@@ -237,6 +243,15 @@ mod tests {
         let found = find("(( @Ника, привет ))", &room);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].nick, "Ника");
+    }
+
+    #[test]
+    fn a_reply_is_for_whoever_it_quotes() {
+        assert!(answers("Niko: привет", "niko"));
+        assert!(answers("Вася Пупкин: я: тут", "Вася Пупкин"));
+        assert!(!answers("Nikolay: привет", "Niko"));
+        assert!(!answers("Аня: Niko: привет", "Niko"));
+        assert!(!answers(": привет", ""));
     }
 
     #[test]

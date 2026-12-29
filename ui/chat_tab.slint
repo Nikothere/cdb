@@ -16,6 +16,7 @@ component ChatRow inherits Rectangle {
     // "Mark author" with a colour picked from the sub-menu, and the entry
     // that takes the mark off again. Both act on the author of this row.
     callback mark-author(c: color);
+    callback mark-custom();
     callback clear-mark();
     callback photo-clicked();
     // Admin panel. Only ever reachable in the build that holds the admin key
@@ -34,6 +35,7 @@ component ChatRow inherits Rectangle {
     callback admin-hidden-nick();
     callback admin-set-role(role: string);
     callback admin-recolor(c: color);
+    callback admin-recolor-custom();
     callback admin-timeout(seconds: int);
     callback admin-untimeout();
     callback admin-grant(seconds: int);
@@ -112,6 +114,10 @@ component ChatRow inherits Rectangle {
                     title: choice.name;
                     activated => { root.mark-author(choice.value); }
                 }
+                MenuItem {
+                    title: ("Custom colour...");
+                    activated => { root.mark-custom(); }
+                }
                 MenuSeparator { }
                 MenuItem {
                     title: @tr("Remove mark");
@@ -162,6 +168,10 @@ component ChatRow inherits Rectangle {
                     for choice in AuthorMarks.choices: MenuItem {
                         title: choice.name;
                         activated => { root.admin-recolor(choice.value); }
+                    }
+                    MenuItem {
+                        title: ("Custom colour...");
+                        activated => { root.admin-recolor-custom(); }
                     }
                 }
                 Menu {
@@ -401,6 +411,9 @@ export component ChatTab inherits VerticalLayout {
     // already in the chat and remembers the mark for the next launch.
     callback mark-author(author: string, c: color);
     callback unmark-author(author: string);
+    // Any other colour for either of the two, starting from `current`.
+    callback mark-custom(author: string, current: color);
+    callback admin-recolor-custom(author-id: string, author: string, current: color);
     // The Admin panel's entries, each naming the message (and through it the
     // person) they act on. Rust signs the order and puts it on the wire; the
     // two that need something typed first open the dialog in app.slint.
@@ -552,6 +565,9 @@ export component ChatTab inherits VerticalLayout {
                 mark-author(c) => {
                     root.mark-author(msg-row.author, c);
                 }
+                mark-custom => {
+                    root.mark-custom(msg-row.author, msg-row.marked ? msg-row.mark-color : msg-row.nick-color);
+                }
                 clear-mark => {
                     root.unmark-author(msg-row.author);
                 }
@@ -574,6 +590,9 @@ export component ChatTab inherits VerticalLayout {
                 }
                 admin-recolor(c) => {
                     root.admin-recolor(msg-row.author-id, msg-row.author, c);
+                }
+                admin-recolor-custom => {
+                    root.admin-recolor-custom(msg-row.author-id, msg-row.author, msg-row.nick-color);
                 }
                 admin-timeout(s) => {
                     root.admin-timeout(msg-row.author-id, msg-row.author, s);

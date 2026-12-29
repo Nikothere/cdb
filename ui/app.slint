@@ -1,12 +1,12 @@
 import { Palette, ScrollView, LineEdit, Button } from "std-widgets.slint";
-import { Metrics, M3IconButton, M3SegmentedItem, AppPalette } from "theme.slint";
+import { Metrics, M3IconButton, M3SegmentedItem, AppPalette, HexColors, ShadePicker } from "theme.slint";
 import { MessageRow, PeerRow, GroupRow, LogRow, RoleChoice, SoundRow, NewsRow } from "types.slint";
 import { ChatTab } from "chat_tab.slint";
 import { GroupsTab } from "groups_tab.slint";
 import { SettingsTab } from "settings_tab.slint";
 import { LogsTab } from "logs_tab.slint";
 
-export { MessageRow, PeerRow, GroupRow }
+export { MessageRow, PeerRow, GroupRow, HexColors }
 
 export component AppWindow inherits Window {
     title: "CDB";
@@ -35,6 +35,33 @@ export component AppWindow inherits Window {
     in-out property <color> nick-color: #64b4ff;
     // What the nickname turns into under somebody's pointer.
     in-out property <string> hidden-nick;
+
+    // --- choosing any colour ---
+    property <bool> color-dialog-open: false;
+    // What it is for: "nick", "background", "mark" or "admin", and whose.
+    property <string> color-target;
+    property <string> color-author-id;
+    property <string> color-author;
+    property <color> color-start;
+    function choose-color(target: string, start: color, author-id: string, author: string) {
+        root.color-target = target;
+        root.color-start = start;
+        root.color-author-id = author-id;
+        root.color-author = author;
+        root.color-dialog-open = true;
+    }
+    function color-chosen(c: color) {
+        root.color-dialog-open = false;
+        if (root.color-target == "nick") {
+            root.nick-color-picked(c);
+        } else if (root.color-target == "background") {
+            root.bg-color-picked(c);
+        } else if (root.color-target == "mark") {
+            root.mark-author(root.color-author, c);
+        } else if (root.color-target == "admin") {
+            root.admin-recolor(root.color-author-id, root.color-author, c);
+        }
+    }
 
     // --- photos (see src/photos.rs) ---
     in-out property <bool> photos-allowed: false;
@@ -451,6 +478,8 @@ export component AppWindow inherits Window {
                 copy-message(t) => { root.copy-message(t); }
                 mark-author(a, c) => { root.mark-author(a, c); }
                 unmark-author(a) => { root.unmark-author(a); }
+                mark-custom(a, c) => { root.choose-color("mark", c, "", a); }
+                admin-recolor-custom(id, a, c) => { root.choose-color("admin", c, id, a); }
                 is-admin: root.is-admin;
                 admin-delete(mid) => { root.admin-delete(mid); }
                 admin-rename(id, a) => { root.admin-rename(id, a); }
@@ -516,6 +545,8 @@ export component AppWindow inherits Window {
                 nick-color-picked(c) => { root.nick-color-picked(c); }
                 opacity-changed(v) => { root.opacity-changed(v); }
                 bg-color-picked(c) => { root.bg-color-picked(c); }
+                nick-color-custom => { root.choose-color("nick", root.nick-color, "", ""); }
+                bg-color-custom => { root.choose-color("background", root.overlay-bg, "", ""); }
                 text-size-changed(v) => { root.text-size-changed(v); }
                 hide-timestamps-toggled(v) => { root.hide-timestamps-toggled(v); }
                 always-on-top-toggled(v) => { root.always-on-top-toggled(v); }
@@ -647,6 +678,77 @@ export component AppWindow inherits Window {
                             root.admin-dialog-confirmed(root.admin-dialog-input);
                             root.admin-dialog-input = "";
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- any colour ---
+    if root.color-dialog-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000.with-alpha(0.45);
+        TouchArea { }
+
+        Rectangle {
+            width: min(parent.width - 2 * Metrics.gap-sm, 400px);
+            height: min(parent.height - 2 * Metrics.gap-sm, 340px);
+            background: Palette.alternate-background;
+            border-radius: Metrics.radius-md;
+            border-width: 1px;
+            border-color: Palette.border.with-alpha(0.5);
+
+            VerticalLayout {
+                padding: Metrics.gap-sm;
+                spacing: Metrics.gap-sm;
+
+                shades := ShadePicker {
+                    vertical-stretch: 1;
+                    init => {
+                        self.show(root.color-start);
+                        code.text = HexColors.to-hex(root.color-start);
+                    }
+                    changed chosen => {
+                        // Not while it is being typed: that is where it came from.
+                        if (HexColors.from-hex(code.text) != self.chosen || !HexColors.is-hex(code.text)) {
+                            code.text = HexColors.to-hex(self.chosen);
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Metrics.gap-sm;
+                    Rectangle {
+                        width: 34px;
+                        border-radius: Metrics.radius-sm;
+                        border-width: 1px;
+                        border-color: Palette.border.with-alpha(0.4);
+                        background: shades.chosen;
+                    }
+                    code := LineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 110px;
+                        placeholder-text: "#RRGGBB";
+                        edited(text) => {
+                            if (HexColors.is-hex(text)) {
+                                shades.show(HexColors.from-hex(text));
+                            }
+                        }
+                        accepted => {
+                            if (HexColors.is-hex(self.text)) {
+                                root.color-chosen(shades.chosen);
+                            }
+                        }
+                    }
+                    Button { text: @tr("Cancel"); clicked => { root.color-dialog-open = false; } }
+                    Button {
+                        text: @tr("Choose");
+                        primary: true;
+                        // Half a code is not the colour in the square.
+                        enabled: HexColors.is-hex(code.text);
+                        clicked => { root.color-chosen(shades.chosen); }
                     }
                 }
             }

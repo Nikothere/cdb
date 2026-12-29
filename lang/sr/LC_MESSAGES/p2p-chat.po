@@ -395,3 +395,9 @@ msgstr "Ne"
 
 msgid "Yes, it is mine"
 msgstr "Da, moj je"
+
+msgid "Custom colour..."
+msgstr "Druga boja..."
+
+msgid "Choose"
+msgstr "Izaberi"

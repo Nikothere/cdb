@@ -395,3 +395,9 @@ msgstr "Ні"
 
 msgid "Yes, it is mine"
 msgstr "Так, це мій"
+
+msgid "Custom colour..."
+msgstr "Свій колір..."
+
+msgid "Choose"
+msgstr "Вибрати"

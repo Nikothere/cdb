@@ -1,4 +1,4 @@
-import { Palette } from "std-widgets.slint";
+import { Palette, Button } from "std-widgets.slint";
 import { MarkColor, TimeoutChoice, GrantChoice } from "types.slint";
 
 // Small set of extra semantic colors the Material "std-widgets" Palette
@@ -146,6 +146,100 @@ component ColorSwatch inherits Rectangle {
     }
 }
 
+// Colours as people write them down. Slint cannot spell a colour out itself,
+// so both ways go through Rust (src/color.rs).
+export global HexColors {
+    pure callback to-hex(c: color) -> string;
+    pure callback is-hex(text: string) -> bool;
+    pure callback from-hex(text: string) -> color;
+}
+
+// The square of a hue's shades with the strip of hues under it. `chosen`
+// follows the pointer.
+export component ShadePicker inherits VerticalLayout {
+    in-out property <color> chosen;
+    property <float> hue;
+    property <float> saturation;
+    property <float> value;
+
+    spacing: Metrics.gap-sm;
+
+    // Called when the colour came from elsewhere: opening, or a code typed in.
+    public function show(c: color) {
+        root.chosen = c;
+        root.value = c.to-hsv().value;
+        // A grey has no hue and black no saturation either; the strip and the
+        // square stay where they were rather than jumping to red.
+        if (root.value > 0) {
+            root.saturation = c.to-hsv().saturation;
+        }
+        if (root.value > 0 && root.saturation > 0) {
+            root.hue = c.to-hsv().hue;
+        }
+    }
+    function mix() {
+        root.chosen = hsv(root.hue, root.saturation, root.value);
+    }
+
+    square := Rectangle {
+        vertical-stretch: 1;
+        min-height: 60px;
+        border-radius: Metrics.radius-sm;
+        clip: true;
+        background: hsv(root.hue, 1, 1);
+        Rectangle { background: @linear-gradient(90deg, #ffffff 0%, #ffffff00 100%); }
+        Rectangle { background: @linear-gradient(180deg, #00000000 0%, #000000 100%); }
+
+        Rectangle {
+            x: root.saturation * parent.width - self.width / 2;
+            y: (1 - root.value) * parent.height - self.height / 2;
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            border-width: 2px;
+            border-color: #ffffff;
+            background: root.chosen;
+            drop-shadow-blur: 3px;
+            drop-shadow-color: #000000;
+        }
+        square-touch := TouchArea {
+            function take() {
+                root.saturation = clamp(self.mouse-x / self.width, 0, 1);
+                root.value = 1 - clamp(self.mouse-y / self.height, 0, 1);
+                root.mix();
+            }
+            changed pressed => { if (self.pressed) { self.take(); } }
+            moved => { self.take(); }
+        }
+    }
+
+    Rectangle {
+        height: 18px;
+        border-radius: 9px;
+        background: @linear-gradient(90deg, #ff0000 0%, #ffff00 16.67%, #00ff00 33.33%, #00ffff 50%, #0000ff 66.67%, #ff00ff 83.33%, #ff0000 100%);
+        Rectangle {
+            x: clamp(root.hue / 360 * parent.width - self.width / 2, 0px, parent.width - self.width);
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            border-width: 2px;
+            border-color: #ffffff;
+            background: hsv(root.hue, 1, 1);
+            drop-shadow-blur: 3px;
+            drop-shadow-color: #000000;
+        }
+        TouchArea {
+            function take() {
+                // Just short of the end, which is the same red as the start.
+                root.hue = clamp(self.mouse-x / self.width, 0, 1) * 359.9;
+                root.mix();
+            }
+            changed pressed => { if (self.pressed) { self.take(); } }
+            moved => { self.take(); }
+        }
+    }
+}
+
 // A curated palette of Material-ish tonal swatches the user picks from for
 // their nickname/message/background colors, plus a ring on whichever
 // one (if any) matches the currently selected color. Spans from pure white
@@ -154,6 +248,8 @@ component ColorSwatch inherits Rectangle {
 export component ColorSwatchPicker inherits VerticalLayout {
     in property <color> selected;
     callback picked(c: color);
+    // Any other colour, from the dialog in app.slint.
+    callback custom();
 
     spacing: Metrics.gap-xs;
     property <[color]> row1: [
@@ -185,5 +281,25 @@ export component ColorSwatchPicker inherits VerticalLayout {
         spacing: Metrics.gap-xs;
         for sw in root.row4: ColorSwatch { c: sw; selected: root.selected; picked(cc) => { root.picked(cc); } }
     }
-}
 
+    HorizontalLayout {
+        spacing: Metrics.gap-sm;
+        alignment: start;
+        Rectangle {
+            width: 20px;
+            height: 20px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 10px;
+            background: root.selected;
+            border-width: 1px;
+            border-color: Palette.border.with-alpha(0.4);
+        }
+        Text {
+            text: HexColors.to-hex(root.selected);
+            color: Palette.foreground;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        Button { text: @tr("Custom colour..."); clicked => { root.custom(); } }
+    }
+}

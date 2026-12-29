@@ -7,53 +7,31 @@
 
 /// The release the list below is about. The config keeps the last one whose
 /// window was closed (`Config::seen_news`).
-pub const VERSION: &str = "2.0";
+pub const VERSION: &str = "2.1";
 
 /// Each entry: what it is, then a sentence or two about it.
 pub fn entries() -> Vec<(String, String)> {
     vec![
         (
-            tr!("Photos", "Фото", "Фото", "Fotografije"),
+            tr!("Any colour you like", "Любой цвет", "Будь-який колір", "Bilo koja boja"),
             tr!(
-                "Paste one with Ctrl+V, or pick a file with the button beside the message box. The button is \
-                 there once the root administrator has allowed photos in the group.",
-                "Вставьте фото через Ctrl+V или выберите файл кнопкой рядом с полем ввода. Кнопка появляется, \
-                 когда главный администратор разрешит фото в группе.",
-                "Вставте фото через Ctrl+V або виберіть файл кнопкою біля поля введення. Кнопка з'являється, \
-                 коли головний адміністратор дозволить фото в групі.",
-                "Nalepite je pomoću Ctrl+V ili izaberite datoteku dugmetom pored polja za poruku. Dugme se \
-                 pojavljuje kad glavni administrator dozvoli fotografije u grupi."
+                "\"Custom colour...\" under the ready-made ones in Settings opens a palette, with the colour's \
+                 HEX code at the bottom. The code can be typed in as well.",
+                "Кнопка «Свой цвет...» под готовыми цветами в настройках открывает палитру. Внизу стоит HEX-код \
+                 цвета, его можно и вписать.",
+                "Кнопка «Свій колір...» під готовими кольорами в налаштуваннях відкриває палітру. Унизу стоїть \
+                 HEX-код кольору, його можна й вписати.",
+                "Dugme „Druga boja...” ispod gotovih boja u podešavanjima otvara paletu. Na dnu je HEX kod boje, \
+                 koji možete i da upišete."
             ),
         ),
         (
-            tr!("Hidden nickname", "Скрытый ник", "Прихований нік", "Skriveni nadimak"),
+            tr!("Replies are mentions", "Ответы как упоминания", "Відповіді як згадки", "Odgovori kao pominjanja"),
             tr!(
-                "Set at the top of Settings. Your nickname turns into it while somebody points at it.",
-                "Задаётся в самом верху настроек. Ваш ник меняется на него, пока на ник наведён курсор.",
-                "Задається на самому верху налаштувань. Ваш нік змінюється на нього, поки на нік наведено курсор.",
-                "Podešava se na samom vrhu podešavanja. Vaš nadimak se pretvara u njega dok je pokazivač na njemu."
-            ),
-        ),
-        (
-            tr!("Serbian", "Сербский язык", "Сербська мова", "Srpski jezik"),
-            tr!(
-                "The language is chosen near the top of Settings.",
-                "Язык выбирается вверху настроек.",
-                "Мова вибирається вгорі налаштувань.",
-                "Jezik se bira pri vrhu podešavanja."
-            ),
-        ),
-        (
-            tr!("Updates for everybody", "Обновление для всех", "Оновлення для всіх", "Ažuriranje za sve"),
-            tr!(
-                "The root administrator can now have everybody updated at once. The chat counts down ten \
-                 seconds first, and the app comes back to the same group.",
-                "Главный администратор теперь может обновить всех сразу. Сначала в чате идёт отсчёт десяти \
-                 секунд, а после обновления вы вернётесь в ту же группу.",
-                "Головний адміністратор тепер може оновити всіх одразу. Спершу в чаті йде відлік десяти \
-                 секунд, а після оновлення ви повернетеся до тієї самої групи.",
-                "Glavni administrator sada može da ažurira sve odjednom. U četu prvo ide odbrojavanje od deset \
-                 sekundi, a posle ažuriranja se vraćate u istu grupu."
+                "When somebody replies to you, the line is highlighted and the ping sound plays, with no \"@\" needed.",
+                "Когда вам отвечают, строка подсвечивается и играет звук упоминания, писать «@» не нужно.",
+                "Коли вам відповідають, рядок підсвічується і грає звук згадки, писати «@» не потрібно.",
+                "Kad vam neko odgovori, red se ističe i čuje se zvuk pominjanja, bez „@”."
             ),
         ),
     ]

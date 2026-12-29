@@ -26,6 +26,8 @@ export component SettingsTab inherits ScrollView {
     callback nick-color-picked(c: color);
     callback opacity-changed(v: float);
     callback bg-color-picked(c: color);
+    callback nick-color-custom();
+    callback bg-color-custom();
     callback text-size-changed(v: float);
     callback hide-timestamps-toggled(v: bool);
     callback always-on-top-toggled(v: bool);
@@ -138,7 +140,7 @@ export component SettingsTab inherits ScrollView {
         }
 
         Text { text: @tr("Nickname color:"); color: Palette.foreground; }
-        ColorSwatchPicker { selected: root.nick-color; picked(c) => { root.nick-color-picked(c); } }
+        ColorSwatchPicker { selected: root.nick-color; picked(c) => { root.nick-color-picked(c); } custom => { root.nick-color-custom(); } }
 
         Text {
             text: @tr("Note: OOC messages are always shown in blue.");
@@ -168,7 +170,7 @@ export component SettingsTab inherits ScrollView {
             }
         }
         Text { text: @tr("Background color:"); color: Palette.foreground; }
-        ColorSwatchPicker { selected: root.bg-color; picked(c) => { root.bg-color-picked(c); } }
+        ColorSwatchPicker { selected: root.bg-color; picked(c) => { root.bg-color-picked(c); } custom => { root.bg-color-custom(); } }
 
         HorizontalLayout {
             spacing: Metrics.gap-sm;

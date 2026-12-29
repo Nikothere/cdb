@@ -69,6 +69,21 @@ pub fn clipboard_picture() -> Option<Picture> {
     Some(Picture::Pixels { width: image.width, height: image.height, rgba: image.bytes.into_owned() })
 }
 
+/// A colour somebody typed: `#64b4ff`, with or without the `#`, or the short
+/// `#6bf`. `None` while it is not finished.
+pub fn parse_hex(text: &str) -> Option<u32> {
+    let text = text.trim();
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match digits.len() {
+        6 => u32::from_str_radix(digits, 16).ok(),
+        3 => u32::from_str_radix(&digits.chars().flat_map(|c| [c, c]).collect::<String>(), 16).ok(),
+        _ => None,
+    }
+}
+
 pub fn hex(v: u32) -> String {
     format!("#{:06x}", v & 0xFF_FFFF)
 }
@@ -80,4 +95,21 @@ pub fn shift(v: u32, delta: i32) -> u32 {
         (channel + delta).clamp(0, 255) as u32
     };
     (bump(16) << 16) | (bump(8) << 8) | bump(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_colour_reads_back_from_its_code() {
+        for text in ["#64B4ff", "64b4ff", " #64b4ff "] {
+            assert_eq!(parse_hex(text), Some(0x64b4ff), "{text}");
+        }
+        assert_eq!(parse_hex("#6bf"), Some(0x66bbff));
+        assert_eq!(parse_hex(&hex(0x00000a)), Some(0x00000a));
+        for text in ["", "#", "#64b4f", "#64b4ff0", "голубой", "#+1b4ff"] {
+            assert_eq!(parse_hex(text), None, "{text}");
+        }
+    }
 }

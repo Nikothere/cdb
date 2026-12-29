@@ -67,7 +67,9 @@ is a log line nobody touched*.
 A sound is played when a message names somebody in the group with `@` — see
 **Settings → Ping sounds** for the switch, the volume, a **Test** button and
 *Only when it is me*, which is on by default. The user's own messages make no sound, and a new ping
-cuts off the one before it rather than queueing behind it.
+cuts off the one before it rather than queueing behind it. A reply counts as a
+mention of whoever it answers, "@" or not: the line is highlighted and the sound
+plays.
 
 Three sounds come with the app (`sounds/`, compiled in). **Add a sound…**
 takes WAV, MP3, OGG or FLAC up to 20 MB, of which the first ten seconds are
@@ -75,6 +77,12 @@ played; the file is copied into `sounds/` beside the config, so the original
 can go. On Linux the sound is handed to `pw-play`, `paplay` or `aplay`,
 whichever works first, instead of linking an audio library: a copy that
 updates itself must not start needing a library the machine does not have.
+
+## Colours
+
+The nickname, the background and an author's mark take one of the ready-made
+colours or any other: **Custom colour…** opens a palette with the colour's HEX code
+under it, which can be typed in as well.
 
 ## Photos
 
@@ -106,7 +114,7 @@ Text in the `.slint` files goes through `@tr` and
 `lang/<code>/LC_MESSAGES/p2p-chat.po` (a test fails if a line is missing there);
 text written by Rust goes through `tr!` in `src/i18n.rs`, every version side by
 side. It is only what this client shows: nothing translated goes on the wire,
-so the languages, and versions 1.6 to 2.0, talk to each other as before.
+so the languages, and versions 1.6 to 2.1, talk to each other as before.
 
 ## What's new
 
@@ -125,7 +133,7 @@ appointed, so strangers cannot raise it.
 ## What an administrator can ask a client
 
 CSAP, the administration site in `../cdb-csap`, joins a group as a participant
-called SYSTEM. There is no server to tell it what happened before that, or how
+called `CSAP-<its owner's nickname>`. There is no server to tell it what happened before that, or how
 fast people hear each other, so it asks the clients (`src/ledger.rs`), over a
 direct connection rather than through the group. A client answers with:
 

@@ -653,7 +653,13 @@ impl AppState {
         } else {
             markdown::Room { me: &me, nicks: &nicks }
         };
-        let line = markdown::build_line(author, nick_color, body_text, is_system, &room);
+        let mut line = markdown::build_line(author, nick_color, body_text, is_system, &room);
+        // An answer to somebody is meant for them as much as an "@" would be.
+        // Answering oneself is not.
+        let answers = |nick: &str| {
+            !mentions::same_nick(nick, author) && quote.is_some_and(|quote| mentions::answers(quote, nick))
+        };
+        line.mentions_me |= !is_system && answers(&me);
         // Only names that are really in the room count: `@everyone` or an
         // e-mail address pings nobody.
         let ping = if line.mentions_me {
@@ -661,6 +667,7 @@ impl AppState {
         } else if mentions::find(body_text, &nicks)
             .iter()
             .any(|found| nicks.iter().any(|nick| mentions::same_nick(nick, found.nick)))
+            || nicks.iter().any(|nick| answers(nick))
         {
             Ping::Somebody
         } else {
@@ -2860,6 +2867,10 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     shortcuts::install(ui.window());
 
+    let codes = ui.global::<HexColors>();
+    codes.on_to_hex(|c| color::hex(color_to_u32(c)).to_uppercase().into());
+    codes.on_is_hex(|text| color::parse_hex(&text).is_some());
+    codes.on_from_hex(|text| u32_to_color(color::parse_hex(&text).unwrap_or_default()));
     ui.set_nickname(cfg.nickname.clone().into());
     ui.set_hidden_nick(cfg.hidden_nick.clone().into());
     ui.set_nick_color(u32_to_color(cfg.nick_color));
