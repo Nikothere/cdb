@@ -186,7 +186,7 @@ mod room {
 
     impl Client {
         pub fn profile(&self) -> Profile {
-            Profile { nickname: self.name.clone(), nick_color: 0x64B4FF, role: String::new() }
+            Profile { nickname: self.name.clone(), nick_color: 0x64B4FF, role: String::new(), hidden_nick: String::new() }
         }
 
         /// Drains whatever has arrived, updating the client's view.
@@ -220,7 +220,7 @@ mod room {
             .map(|i| {
                 let name = format!("peer{i:02}");
                 let noop: Notify = Arc::new(|| {});
-                let profile = Profile { nickname: name.clone(), nick_color: 0x64B4FF, role: String::new() };
+                let profile = Profile { nickname: name.clone(), nick_color: 0x64B4FF, role: String::new(), hidden_nick: String::new() };
                 let (tx, rx, done) = net::start_network(
                     noop,
                     net::random_secret_key(),
@@ -692,4 +692,93 @@ fn a_room_whose_record_points_nowhere_is_taken_over() {
         "a client sitting in a room whose record points nowhere must advertise itself, \
          or the room stays unreachable for everyone after it"
     );
+}
+
+/// Photos, hidden nicknames, the root's orders and registering a site, between
+/// real clients. The root here is the tests' own key.
+#[test]
+#[ignore = "needs internet access"]
+fn photos_hidden_nicks_and_registration() {
+    use crate::admin::AdminAction;
+    use crate::link::{Answer, LINK_ALPN, Request};
+    use crate::net::{NetCommand, NetEvent, new_message_id};
+    use crate::photos::PhotoRef;
+
+    let mut clients = room::spawn(2, &room::unique_room());
+    room::wait_until(&mut clients, Duration::from_secs(120), "join", room::fully_converged).expect("join");
+    // What `drain` does not keep is read here instead.
+    let wait = |client: &room::Client, what: &str, check: &mut dyn FnMut(NetEvent) -> bool| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(40) {
+            match client.rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(event) => {
+                    if check(event) {
+                        return println!("{what}: {:?}", start.elapsed());
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        panic!("{what} did not happen");
+    };
+    let bytes = vec![7u8; 300_000];
+    let photo = PhotoRef { hash: crate::photos::hash(&bytes), width: 640, height: 480 };
+    let send_photo = |client: &room::Client| {
+        let line = NetCommand::SendMessage { profile: client.profile(), text: photo.encode(), mid: new_message_id() };
+        client.tx.send(NetCommand::OfferPhoto { bytes: bytes.clone() }).unwrap();
+        client.tx.send(line).unwrap();
+    };
+
+    // Off until the root says so.
+    send_photo(&clients[0]);
+    wait(&clients[0], "refused", &mut |e| matches!(e, NetEvent::SystemMessage(line) if line.contains("not allowed")));
+    clients[1].tx.send(NetCommand::AllowPhotos { allowed: true }).unwrap();
+    wait(&clients[0], "allowed", &mut |e| matches!(e, NetEvent::PhotosAllowed(true)));
+    send_photo(&clients[0]);
+    wait(&clients[1], "photo", &mut |e| {
+        matches!(e, NetEvent::PhotoFetched { hash, bytes: Some(got) } if hash == photo.hash && *got == bytes)
+    });
+
+    let mut profile = clients[0].profile();
+    profile.hidden_nick = "Shade".into();
+    clients[0].tx.send(NetCommand::Announce { profile }).unwrap();
+    wait(&clients[1], "hidden nickname", &mut |e| matches!(e, NetEvent::HiddenNick { nickname, .. } if nickname == "Shade"));
+
+    let order = NetCommand::AdminOrder { profile: clients[1].profile(), action: AdminAction::ForceUpdate {} };
+    clients[1].tx.send(order).unwrap();
+    wait(&clients[0], "forced update", &mut |e| {
+        matches!(e, NetEvent::AdminApplied { action: AdminAction::ForceUpdate {}, .. })
+    });
+
+    // A site calls the client; the window there is answered with a yes.
+    let owner = clients[0].node_id.clone().expect("known by now");
+    let (answer_tx, answer_rx) = std::sync::mpsc::channel();
+    let site_key = crate::net::random_secret_key();
+    let site = site_key.public();
+    let owner_id: iroh::PublicKey = owner.parse().unwrap();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let answer = rt.block_on(async {
+            let endpoint = Endpoint::builder().secret_key(site_key).discovery_n0().bind().await?;
+            let conn = endpoint.connect(owner_id, LINK_ALPN).await?;
+            let (mut send, mut recv) = conn.open_bi().await?;
+            send.write_all(&serde_json::to_vec(&Request { cert: None })?).await?;
+            send.finish()?;
+            let answer: Answer = serde_json::from_slice(&recv.read_to_end(16 * 1024).await?)?;
+            anyhow::Ok(answer)
+        });
+        let _ = answer_tx.send(answer);
+    });
+    wait(&clients[0], "asked", &mut |e| matches!(e, NetEvent::LinkRequested(Some((id, false))) if id == site));
+    clients[0].tx.send(NetCommand::AcceptLink { site }).unwrap();
+    match answer_rx.recv_timeout(Duration::from_secs(20)).expect("an answer").expect("a connection") {
+        Answer::Accepted { name, link, cert } => {
+            assert_eq!(name, "peer00");
+            assert!(link.verify() && link.owner == owner && link.site == site.to_string());
+            // Every client in the tests is the root, which vouches for itself.
+            assert!(cert.is_some_and(|cert| cert.key == owner));
+        }
+        other => panic!("{other:?}"),
+    }
+    room::shutdown(clients);
 }

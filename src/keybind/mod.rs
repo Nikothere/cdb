@@ -44,29 +44,31 @@ impl Status {
     /// One line for the Settings tab.
     pub fn message(&self) -> String {
         let named = |mechanism: &str| match mechanism {
-            "KDE global shortcut" => tr!("KDE global shortcut", "комбинации клавиш KDE", "комбінації клавіш KDE"),
-            "GNOME shortcut" => tr!("GNOME shortcut", "комбинации клавиш GNOME", "комбінації клавіш GNOME"),
-            "system hotkey" => tr!("system hotkey", "системное сочетание", "системне сполучення"),
-            "X11 key grab" => tr!("X11 key grab", "перехват клавиш X11", "перехоплення клавіш X11"),
+            "KDE global shortcut" => tr!("KDE global shortcut", "комбинации клавиш KDE", "комбінації клавіш KDE", "globalna KDE prečica"),
+            "GNOME shortcut" => tr!("GNOME shortcut", "комбинации клавиш GNOME", "комбінації клавіш GNOME", "GNOME prečica"),
+            "system hotkey" => tr!("system hotkey", "системное сочетание", "системне сполучення", "sistemska prečica"),
+            "X11 key grab" => tr!("X11 key grab", "перехват клавиш X11", "перехоплення клавіш X11", "X11 presretanje tastera"),
             other => other.to_string(),
         };
         match self {
-            Status::Cleared => tr!("No bind set.", "Сочетание не задано.", "Сполучення не задано.").into(),
+            Status::Cleared => tr!("No bind set.", "Сочетание не задано.", "Сполучення не задано.", "Prečica nije zadata.").into(),
             Status::Active { bind, mechanism } => {
                 let mechanism = named(mechanism);
-                tr!("Active: {bind} - via {mechanism}.", "Работает: {bind} (через {mechanism}).", "Працює: {bind} (через {mechanism}).")
+                tr!("Active: {bind} - via {mechanism}.", "Работает: {bind} (через {mechanism}).", "Працює: {bind} (через {mechanism}).", "Aktivno: {bind} ({mechanism}).")
             }
             Status::Failed { bind, mechanism, reason } => {
                 let mechanism = named(mechanism);
                 tr!("{bind} could not be registered ({mechanism}): {reason}.",
                     "Не удалось включить {bind} ({mechanism}): {reason}.",
-                    "Не вдалося ввімкнути {bind} ({mechanism}): {reason}.")
+                    "Не вдалося ввімкнути {bind} ({mechanism}): {reason}.",
+                    "{bind} nije moguće registrovati ({mechanism}): {reason}.")
             }
             Status::Unsupported => {
                 tr!("No way to register a global bind on this system. Bind a shortcut to \
                  'p2p-chat --focus' instead.",
                     "В этой системе нельзя включить глобальное сочетание. Назначьте сочетание на команду «p2p-chat --focus».",
-                    "У цій системі не можна ввімкнути глобальне сполучення. Призначте сполучення на команду «p2p-chat --focus».")
+                    "У цій системі не можна ввімкнути глобальне сполучення. Призначте сполучення на команду «p2p-chat --focus».",
+                    "Na ovom sistemu nije moguće registrovati globalnu prečicu. Umesto toga dodelite prečicu komandi 'p2p-chat --focus'.")
                     .into()
             }
         }

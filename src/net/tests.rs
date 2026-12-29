@@ -8,7 +8,7 @@ use super::*;
 const TEST_ROOM: &str = "Dev";
 
 fn profile(nickname: &str) -> Profile {
-    Profile { nickname: nickname.into(), nick_color: 0x64B4FF, role: String::new() }
+    Profile { nickname: nickname.into(), nick_color: 0x64B4FF, role: String::new(), hidden_nick: String::new() }
 }
 
 // ---------------------------------------------------------------------------
@@ -299,7 +299,7 @@ fn oversized_nicknames_and_messages_are_refused() {
     let bytes = encode_message(
         &topic,
         &key,
-        &Profile { nickname: long_nick, nick_color: 1, role: String::new() },
+        &Profile { nickname: long_nick, nick_color: 1, role: String::new(), hidden_nick: String::new() },
         1,
         0,
         WireKind::Announce,
@@ -323,7 +323,7 @@ fn control_characters_never_reach_the_chat_log() {
     let bytes = encode_message(
         &topic,
         &key,
-        &Profile { nickname: "Ni\nko\u{1b}[31m".into(), nick_color: 1, role: String::new() },
+        &Profile { nickname: "Ni\nko\u{1b}[31m".into(), nick_color: 1, role: String::new(), hidden_nick: String::new() },
         1,
         1,
         WireKind::Chat { text: "line one\nline two\u{7}".into(), mid: String::new() },
@@ -348,7 +348,7 @@ fn a_signed_message_still_cannot_exceed_the_gossip_limit() {
     let bytes = encode_message(
         &topic,
         &key,
-        &Profile { nickname: "n".repeat(MAX_NICKNAME_CHARS), nick_color: 0xFFFFFF, role: String::new() },
+        &Profile { nickname: "n".repeat(MAX_NICKNAME_CHARS), nick_color: 0xFFFFFF, role: String::new(), hidden_nick: String::new() },
         1,
         1,
         // With an id on it, as a real message has: the ceiling has to hold
@@ -1239,7 +1239,7 @@ fn a_chat_message_carries_the_id_a_deletion_names() {
 fn a_role_travels_with_every_message_and_is_covered_by_the_signature() {
     let topic = topic_id_from_room(TEST_ROOM);
     let key = secret_key_from_seed("author");
-    let wearing = Profile { nickname: "Niko".into(), nick_color: 0x64B4FF, role: "MOD".into() };
+    let wearing = Profile { nickname: "Niko".into(), nick_color: 0x64B4FF, role: "MOD".into(), hidden_nick: String::new() };
     let bytes = encode_message(&topic, &key, &wearing, 1, 1, WireKind::Announce).expect("encode");
     assert_eq!(verify_message(&topic, &bytes).expect("verify").role, "MOD");
 
@@ -1515,4 +1515,36 @@ fn the_certificate_cannot_be_swapped_out_in_transit() {
     envelope.kind = WireKind::Admin { action, cert: Some(long), sig };
     let swapped = serde_json::to_vec(&envelope).expect("re-encode");
     assert_eq!(verify_message(&topic, &swapped).err(), Some(Reject::Invalid));
+}
+
+// ---------------------------------------------------------------------------
+// Hidden nicknames and what the root allows
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_new_kinds_are_signed_and_an_older_build_skips_them() {
+    let key = random_secret_key();
+    let topic = topic_id_from_room(TEST_ROOM);
+    let policy = admin::issue_policy(&topic, true, now_millis()).expect("test root");
+    for kind in [WireKind::HiddenNick { nickname: "Тень".into() }, WireKind::Policy { policy }] {
+        let raw = encode_message(&topic, &key, &profile("Niko"), 1, 0, kind).expect("encode");
+        assert!(verify_message(&topic, &raw).is_ok());
+        let text = String::from_utf8(raw).unwrap();
+        for (from, to) in [("Тень", "Тунь"), ("\"photos\":true", "\"photos\":false")] {
+            if text.contains(from) {
+                assert!(verify_message(&topic, text.replace(from, to).as_bytes()).is_err());
+            }
+        }
+        // What 1.8 does with a kind it has never heard of: nothing, silently.
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        enum OldKind { Announce, Leave, Hello }
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        struct OldEnvelope { v: u8, kind: OldKind }
+        assert!(serde_json::from_str::<OldEnvelope>(&text).is_err());
+    }
+    let long = WireKind::HiddenNick { nickname: "n".repeat(MAX_NICKNAME_CHARS + 1) };
+    let raw = encode_message(&topic, &key, &profile("Niko"), 1, 0, long).expect("encode");
+    assert!(verify_message(&topic, &raw).is_err());
 }

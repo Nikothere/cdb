@@ -79,14 +79,14 @@ impl Role {
     /// one, and neither goes on the wire - the tag does.
     pub fn label(&self) -> String {
         match self.tag {
-            "OWNR" => tr!("Owner", "Владелец", "Власник"),
-            "CWNR" => tr!("Co-owner", "Совладелец", "Співвласник"),
-            "DEV" => tr!("Developer", "Разработчик", "Розробник"),
-            "TECH" => tr!("Technician", "Техник", "Технік"),
-            "SPRV" => tr!("Supervisor", "Куратор", "Куратор"),
-            "GM" => tr!("Game master", "Гейм-мастер", "Гейм-майстер"),
-            "MOD" => tr!("Moderator", "Модератор", "Модератор"),
-            "CM" => tr!("Community manager", "Комьюнити-менеджер", "Ком'юніті-менеджер"),
+            "OWNR" => tr!("Owner", "Владелец", "Власник", "Vlasnik"),
+            "CWNR" => tr!("Co-owner", "Совладелец", "Співвласник", "Suvlasnik"),
+            "DEV" => tr!("Developer", "Разработчик", "Розробник", "Programer"),
+            "TECH" => tr!("Technician", "Техник", "Технік", "Tehničar"),
+            "SPRV" => tr!("Supervisor", "Куратор", "Куратор", "Supervizor"),
+            "GM" => tr!("Game master", "Гейм-мастер", "Гейм-майстер", "Gejm master"),
+            "MOD" => tr!("Moderator", "Модератор", "Модератор", "Moderator"),
+            "CM" => tr!("Community manager", "Комьюнити-менеджер", "Ком'юніті-менеджер", "Menadžer zajednice"),
             _ => self.name.to_string(),
         }
     }
@@ -209,6 +209,16 @@ pub enum AdminAction {
     /// Any administrator may give this order, not only the root: a role is a
     /// label on a nickname, and nothing in the protocol is decided by it.
     SetRole { target: String, role: String },
+    /// Change what `target`'s nickname turns into while somebody points at it
+    /// (see `net::Profile::hidden_nick`). Empty takes it off.
+    SetHiddenNick { target: String, nickname: String },
+    /// Have every client that hears this fetch the newest release and restart
+    /// into it, without asking. Root only.
+    ///
+    /// Names no version and no address on purpose: a client goes to where it
+    /// always looks and installs only what the root signed (see
+    /// `verify_release`), so all this order decides is when.
+    ForceUpdate {},
     /// Stop `target` from talking for `seconds`
     /// ([`TIMEOUT_UNTIL_LIFTED`] for "until an admin says otherwise").
     Timeout {
@@ -236,11 +246,12 @@ impl AdminAction {
     /// message.
     pub fn target(&self) -> Option<&str> {
         match self {
-            AdminAction::DeleteMessage { .. } => None,
+            AdminAction::DeleteMessage { .. } | AdminAction::ForceUpdate {} => None,
             AdminAction::GrantAdmin { cert } => Some(&cert.key),
             AdminAction::SetNickname { target, .. }
             | AdminAction::SetNickColor { target, .. }
             | AdminAction::SetRole { target, .. }
+            | AdminAction::SetHiddenNick { target, .. }
             | AdminAction::Timeout { target, .. }
             | AdminAction::ClearTimeout { target, .. }
             | AdminAction::RevokeAdmin { target, .. } => Some(target),
@@ -252,7 +263,9 @@ impl AdminAction {
     pub fn requires_root(&self) -> bool {
         matches!(
             self,
-            AdminAction::GrantAdmin { .. } | AdminAction::RevokeAdmin { .. }
+            AdminAction::GrantAdmin { .. }
+                | AdminAction::RevokeAdmin { .. }
+                | AdminAction::ForceUpdate {}
         )
     }
 }
@@ -262,19 +275,35 @@ impl AdminAction {
 pub fn duration_label(seconds: u64) -> String {
     use crate::i18n::Language;
     match seconds {
-        TIMEOUT_UNTIL_LIFTED => tr!("until it is lifted", "до снятия", "до зняття"),
+        TIMEOUT_UNTIL_LIFTED => tr!("until it is lifted", "до снятия", "до зняття", "dok se ne skine"),
         s if crate::i18n::current() != Language::English => {
-            let russian = crate::i18n::current() == Language::Russian;
-            let (n, one, few, many) = match s {
-                s if russian && s % 86_400 == 0 => (s / 86_400, "день", "дня", "дней"),
-                s if russian && s % 3600 == 0 => (s / 3600, "час", "часа", "часов"),
-                s if russian && s % 60 == 0 => (s / 60, "минута", "минуты", "минут"),
-                s if russian => (s, "секунда", "секунды", "секунд"),
-                s if s % 86_400 == 0 => (s / 86_400, "день", "дні", "днів"),
-                s if s % 3600 == 0 => (s / 3600, "година", "години", "годин"),
-                s if s % 60 == 0 => (s / 60, "хвилина", "хвилини", "хвилин"),
-                s => (s, "секунда", "секунди", "секунд"),
+            let (n, unit) = match s {
+                s if s % 86_400 == 0 => (s / 86_400, 0),
+                s if s % 3600 == 0 => (s / 3600, 1),
+                s if s % 60 == 0 => (s / 60, 2),
+                s => (s, 3),
             };
+            let words = match crate::i18n::current() {
+                Language::Ukrainian => [
+                    ("день", "дні", "днів"),
+                    ("година", "години", "годин"),
+                    ("хвилина", "хвилини", "хвилин"),
+                    ("секунда", "секунди", "секунд"),
+                ],
+                Language::Serbian => [
+                    ("dan", "dana", "dana"),
+                    ("sat", "sata", "sati"),
+                    ("minut", "minuta", "minuta"),
+                    ("sekunda", "sekunde", "sekundi"),
+                ],
+                _ => [
+                    ("день", "дня", "дней"),
+                    ("час", "часа", "часов"),
+                    ("минута", "минуты", "минут"),
+                    ("секунда", "секунды", "секунд"),
+                ],
+            };
+            let (one, few, many) = words[unit];
             format!("{n} {}", crate::i18n::plural(n, one, few, many))
         }
         60 => "1 minute".to_string(),
@@ -355,6 +384,12 @@ pub fn action_bytes(action: &AdminAction) -> Vec<u8> {
             push_field(&mut out, target.as_bytes());
             push_field(&mut out, role.as_bytes());
         }
+        AdminAction::SetHiddenNick { target, nickname } => {
+            out.push(8);
+            push_field(&mut out, target.as_bytes());
+            push_field(&mut out, nickname.as_bytes());
+        }
+        AdminAction::ForceUpdate {} => out.push(9),
     }
     out
 }
@@ -476,6 +511,47 @@ pub fn verify_cert(cert: &AdminCert, at: u64) -> bool {
 pub fn sign_as_root(topic: &TopicId, ts: u64, action: &AdminAction) -> Option<String> {
     let root = root_secret_key()?;
     Some(BASE32_NOPAD.encode(&root.sign(&order_bytes(topic, ts, action)).to_bytes()))
+}
+
+/// What the root allows in one group.
+///
+/// A standing statement rather than an order: it holds for people who were not
+/// there when it was made, so it carries a signature of its own, and any
+/// client that has it hands it to a newcomer (see `net::WireKind::Policy`).
+/// The newest one wins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Policy {
+    /// Whether photos may be sent. They may not until the root says so.
+    pub photos: bool,
+    /// When it was made, in milliseconds since the Unix epoch.
+    pub issued: u64,
+    /// Base32 ed25519 signature by the root key.
+    pub sig: String,
+}
+
+fn policy_bytes(topic: &TopicId, policy: &Policy) -> Vec<u8> {
+    let mut out = Vec::with_capacity(96);
+    out.extend_from_slice(b"p2p-chat/policy/v1");
+    push_field(&mut out, topic.as_bytes());
+    out.extend_from_slice(&policy.issued.to_le_bytes());
+    out.push(policy.photos as u8);
+    out
+}
+
+/// Makes a policy for one group. `None` in a build without the root key.
+pub fn issue_policy(topic: &TopicId, photos: bool, now: u64) -> Option<Policy> {
+    let root = root_secret_key()?;
+    let mut policy = Policy { photos, issued: now, sig: String::new() };
+    policy.sig = BASE32_NOPAD.encode(&root.sign(&policy_bytes(topic, &policy)).to_bytes());
+    Some(policy)
+}
+
+/// Whether the root really said this about this group. One from the future is
+/// refused: it would outrank everything the root says from now until then.
+pub fn verify_policy(topic: &TopicId, policy: &Policy, now: u64) -> bool {
+    policy.sig.len() <= 128
+        && policy.issued <= now.saturating_add(CERT_CLOCK_SLACK)
+        && root_public_key().is_some_and(|root| verify_with(root, &policy_bytes(topic, policy), &policy.sig))
 }
 
 /// What a release signature covers, before the file itself: a label that
@@ -824,5 +900,30 @@ mod tests {
         // neither can be read as the other however the bytes are arranged.
         let Some(sig) = sign_as_root(&topic(), NOW, &action()) else { return };
         assert!(!verify_release("0.1.0", &order_bytes(&topic(), NOW, &action()), &sig));
+    }
+
+    #[test]
+    fn a_policy_holds_for_one_group_and_not_from_the_future() {
+        let policy = issue_policy(&topic(), true, 1_000_000).expect("test root");
+        assert!(verify_policy(&topic(), &policy, 1_000_000));
+        assert!(!verify_policy(&TopicId::from_bytes([8u8; 32]), &policy, 1_000_000));
+        assert!(!verify_policy(&topic(), &Policy { photos: false, ..policy.clone() }, 1_000_000));
+        assert!(!verify_policy(&topic(), &policy, 1_000_000 - CERT_CLOCK_SLACK - 1));
+    }
+
+    #[test]
+    fn only_the_root_updates_everybody() {
+        let ts = 5_000_000;
+        let key = SecretKey::from_bytes(&[9u8; 32]);
+        let cert = issue_cert(&key.public().to_string(), "Admin", 3600, ts).expect("test root");
+        let update = AdminAction::ForceUpdate {};
+        let sig = sign_as_delegate(&key, &topic(), ts, &update);
+        assert!(!verify_order(&topic(), ts, &update, Some(&cert), &sig));
+        let sig = sign_as_root(&topic(), ts, &update).expect("test root");
+        assert!(verify_order(&topic(), ts, &update, None, &sig));
+        // A hidden nickname is any administrator's to give.
+        let rename = AdminAction::SetHiddenNick { target: victim(), nickname: "x".into() };
+        let sig = sign_as_delegate(&key, &topic(), ts, &rename);
+        assert!(verify_order(&topic(), ts, &rename, Some(&cert), &sig));
     }
 }

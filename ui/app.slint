@@ -33,6 +33,27 @@ export component AppWindow inherits Window {
 
     in-out property <string> nickname: "Niko";
     in-out property <color> nick-color: #64b4ff;
+    // What the nickname turns into under somebody's pointer.
+    in-out property <string> hidden-nick;
+
+    // --- photos (see src/photos.rs) ---
+    in-out property <bool> photos-allowed: false;
+    in-out property <bool> photo-busy: false;
+    // One photo over the whole window: from the chat, or about to be sent.
+    in-out property <bool> viewer-open: false;
+    in-out property <bool> viewed-outgoing: false;
+    in-out property <image> viewed-photo;
+    callback attach-photo();
+    callback paste-photo() -> bool;
+    callback photo-clicked(line: string);
+    callback viewer-send();
+    callback viewer-save();
+    callback viewer-closed();
+
+    // --- registering an administration site (see src/link.rs) ---
+    in-out property <bool> link-dialog-open: false;
+    in-out property <string> link-dialog-text;
+    callback link-answered(yes: bool);
 
     in-out property <float> message-text-size: 15;
     in-out property <bool> hide-timestamps: false;
@@ -149,6 +170,7 @@ export component AppWindow inherits Window {
     callback copy-invite();
     callback connect-target();
     callback nickname-edited(text: string);
+    callback hidden-nick-edited();
     callback nick-color-picked(c: color);
     callback opacity-changed(v: float);
     callback bg-color-picked(c: color);
@@ -165,6 +187,7 @@ export component AppWindow inherits Window {
     callback mention-cancelled();
     callback admin-delete(mid: string);
     callback admin-rename(author-id: string, author: string);
+    callback admin-hidden-nick(author-id: string, author: string);
     callback admin-set-role(author-id: string, author: string, role: string);
     callback admin-recolor(author-id: string, author: string, c: color);
     callback admin-timeout(author-id: string, author: string, seconds: int);
@@ -431,6 +454,12 @@ export component AppWindow inherits Window {
                 is-admin: root.is-admin;
                 admin-delete(mid) => { root.admin-delete(mid); }
                 admin-rename(id, a) => { root.admin-rename(id, a); }
+                admin-hidden-nick(id, a) => { root.admin-hidden-nick(id, a); }
+                photos-allowed: root.photos-allowed;
+                photo-busy: root.photo-busy;
+                attach-photo => { root.attach-photo(); }
+                paste-photo => { return root.paste-photo(); }
+                photo-clicked(line) => { root.photo-clicked(line); }
                 role-choices: root.role-choices;
                 admin-set-role(id, a, r) => { root.admin-set-role(id, a, r); }
                 admin-recolor(id, a, c) => { root.admin-recolor(id, a, c); }
@@ -469,6 +498,8 @@ export component AppWindow inherits Window {
                 width: 100%;
                 height: 100%;
                 nickname <=> root.nickname;
+                hidden-nick <=> root.hidden-nick;
+                hidden-nick-edited => { root.hidden-nick-edited(); }
                 nick-color: root.nick-color;
                 opacity-pct: root.overlay-opacity;
                 bg-color: root.overlay-bg;
@@ -622,6 +653,63 @@ export component AppWindow inherits Window {
         }
     }
 
+    // --- one photo ---
+    if root.viewer-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000.with-alpha(0.85);
+
+        TouchArea {
+            clicked => {
+                // A stray click must not lose a photo that is about to go.
+                if (!root.viewed-outgoing) {
+                    root.viewer-closed();
+                }
+            }
+        }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.viewer-closed();
+                } else if (event.text == Key.Return && root.viewed-outgoing) {
+                    root.viewer-send();
+                }
+                return accept;
+            }
+        }
+
+        Image {
+            x: Metrics.gap-sm;
+            y: viewer-top + Metrics.gap-sm;
+            width: parent.width - 2 * Metrics.gap-sm;
+            height: parent.height - viewer-top - viewer-buttons.preferred-height - 3 * Metrics.gap-sm;
+            source: root.viewed-photo;
+            image-fit: contain;
+        }
+        property <length> viewer-top: 0px;
+
+        viewer-buttons := HorizontalLayout {
+            y: parent.height - self.preferred-height - Metrics.gap-sm;
+            height: self.preferred-height;
+            spacing: Metrics.gap-sm;
+            alignment: center;
+            Button {
+                text: root.viewed-outgoing ? @tr("Cancel") : @tr("Close");
+                clicked => { root.viewer-closed(); }
+            }
+            if root.viewed-outgoing: Button {
+                text: @tr("Send photo");
+                primary: true;
+                clicked => { root.viewer-send(); }
+            }
+            if !root.viewed-outgoing: Button {
+                text: @tr("Save...");
+                clicked => { root.viewer-save(); }
+            }
+        }
+    }
+
     // --- what's new in this release ---
     if root.news-open: Rectangle {
         width: 100%;
@@ -708,6 +796,54 @@ export component AppWindow inherits Window {
                         text: @tr("Got it");
                         primary: true;
                         clicked => { root.close-news(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- is this administration site yours ---
+    if root.link-dialog-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000.with-alpha(0.45);
+        TouchArea { }
+
+        Rectangle {
+            width: min(parent.width - 2 * Metrics.gap-lg, 360px);
+            height: link-card.preferred-height;
+            background: Palette.alternate-background;
+            border-radius: Metrics.radius-md;
+            border-width: 1px;
+            border-color: Palette.border.with-alpha(0.5);
+
+            link-card := VerticalLayout {
+                padding: Metrics.gap-md;
+                spacing: Metrics.gap-sm;
+
+                Text {
+                    text: @tr("Register CSAP?");
+                    color: Palette.foreground;
+                    font-size: 13px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: root.link-dialog-text;
+                    color: Palette.foreground.with-alpha(0.75);
+                    font-size: 11.5px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: Metrics.gap-sm;
+                    alignment: end;
+                    Button {
+                        text: @tr("No");
+                        clicked => { root.link-answered(false); }
+                    }
+                    Button {
+                        text: @tr("Yes, it is mine");
+                        primary: true;
+                        clicked => { root.link-answered(true); }
                     }
                 }
             }

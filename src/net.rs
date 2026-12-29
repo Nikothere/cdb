@@ -15,7 +15,7 @@ use data_encoding::{BASE32_NOPAD, HEXLOWER, HEXLOWER_PERMISSIVE};
 use futures_lite::StreamExt;
 use iroh::discovery::pkarr::{PkarrPublisher, PkarrResolver};
 use iroh::discovery::{Discovery, NodeData, UserData};
-use iroh::protocol::Router;
+use iroh::protocol::{Router, RouterBuilder};
 use iroh::{Endpoint, NodeAddr, NodeId, PublicKey, RelayMode, SecretKey};
 use iroh_base::Signature;
 use iroh_gossip::net::{
@@ -26,7 +26,10 @@ use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::admin::{self, AdminAction, AdminCert};
+use crate::admin::{self, AdminAction, AdminCert, Policy};
+use crate::ledger::{Ledger, ADMIN_ALPN};
+use crate::link::{Answer, Desk, Link, LINK_ALPN};
+use crate::photos::{PhotoRef, Photos, PHOTO_ALPN};
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -239,6 +242,9 @@ pub struct Profile {
     /// build can claim a role it was never given - a pill is a label, and
     /// nothing in this protocol is decided by one.
     pub role: String,
+    /// What the nickname turns into while somebody points at it, or empty for
+    /// nothing. Sent apart from the nickname (see [`WireKind::HiddenNick`]).
+    pub hidden_nick: String,
 }
 
 #[derive(Debug, Clone)]
@@ -324,6 +330,22 @@ pub enum NetCommand {
     Announce {
         profile: Profile,
     },
+    /// Keep a photo this client is about to send a line about, so that the
+    /// others find it here.
+    OfferPhoto { bytes: Vec<u8> },
+    /// Try again for a photo nobody had the last time.
+    FetchPhoto { photo: PhotoRef },
+    /// Allow or forbid photos in the current group. Root only.
+    /// Given by CSAP, which is built from this file; the app has no switch.
+    #[cfg_attr(not(test), allow(dead_code))]
+    AllowPhotos { allowed: bool },
+    /// Put back what the root was last heard to allow, as the config kept it:
+    /// the group's topic and the policy, both encoded. Checked again here.
+    RestorePolicies { policies: Vec<(String, String)> },
+    /// The user said this administration site is theirs (see [`crate::link`]).
+    AcceptLink { site: PublicKey },
+    /// They said it is not, or were not asked for want of an administrator.
+    RefuseLink { not_admin: bool },
     /// Leave the room politely and stop the network task.
     Shutdown,
 }
@@ -388,6 +410,17 @@ pub enum NetEvent {
         target_label: String,
     },
     SystemMessage(String),
+    /// Somebody's hidden nickname, empty for none.
+    HiddenNick { author_id: String, nickname: String },
+    /// Whether photos are allowed in the group the client is in now.
+    PhotosAllowed(bool),
+    /// The root has said something new about a group, for the config to keep.
+    PolicyHeard { topic: String, policy: String },
+    /// A photo a line named has arrived, or nobody had it.
+    PhotoFetched { hash: crate::photos::Hash, bytes: Option<Arc<Vec<u8>>> },
+    /// An administration site asks whether it belongs to this user, and whether
+    /// the root has appointed it. `None` when it stopped asking.
+    LinkRequested(Option<(PublicKey, bool)>),
 }
 
 // ---------------------------------------------------------------------------
@@ -549,21 +582,22 @@ impl Ticket {
     fn decode(input: &str) -> Result<Self> {
         let trimmed = input.trim();
         if trimmed.len() > MAX_TICKET_CHARS {
-            bail_tr!("Invite ticket is implausibly long", "слишком длинный код приглашения", "задовгий код запрошення");
+            bail_tr!("Invite ticket is implausibly long", "слишком длинный код приглашения", "задовгий код запрошення", "Kod pozivnice je predugačak");
         }
         let raw = trimmed.strip_prefix(TICKET_PREFIX).unwrap_or(trimmed);
         let bytes = BASE32_NOPAD
             .decode(raw.to_ascii_uppercase().as_bytes())
-            .context(tr!("Invalid invite ticket encoding", "код приглашения повреждён", "код запрошення пошкоджено"))?;
+            .context(tr!("Invalid invite ticket encoding", "код приглашения повреждён", "код запрошення пошкоджено", "Neispravan kod pozivnice"))?;
         let mut ticket: Self =
-            serde_json::from_slice(&bytes).context(tr!("Invalid invite ticket payload", "неверное содержимое кода приглашения", "неправильний вміст коду запрошення"))?;
+            serde_json::from_slice(&bytes).context(tr!("Invalid invite ticket payload", "неверное содержимое кода приглашения", "неправильний вміст коду запрошення", "Neispravan sadržaj pozivnice"))?;
         ticket.room = normalize_room(&ticket.room);
         // A ticket is attacker-supplied: cap what it can make us dial.
         ticket.peers.truncate(MAX_TICKET_PEERS);
         if ticket.topic != topic_id_from_room(&ticket.room) {
             bail_tr!("Invite ticket's topic does not match its room",
                 "код приглашения не соответствует своей группе",
-                "код запрошення не відповідає своїй групі");
+                "код запрошення не відповідає своїй групі",
+                "Pozivnica ne odgovara svojoj grupi");
         }
         Ok(ticket)
     }
@@ -650,6 +684,15 @@ enum WireKind {
         /// the node key `cert` names.
         sig: String,
     },
+    /// What the author's nickname turns into while somebody points at it.
+    ///
+    /// A message of its own rather than a field beside the nickname: the
+    /// signature covers every field, so an older build given one it does not
+    /// know could not check any message at all. This it merely skips.
+    HiddenNick { nickname: String },
+    /// What the root allows here (see [`admin::Policy`]). Passed on by anybody:
+    /// what counts is the root's signature inside.
+    Policy { policy: Policy },
 }
 
 /// A signed gossip payload.
@@ -766,6 +809,16 @@ fn signing_input(m: &Signed<'_>) -> Vec<u8> {
             }
             push_field(&mut out, sig.as_bytes());
         }
+        WireKind::HiddenNick { nickname } => {
+            out.push(6);
+            push_field(&mut out, nickname.as_bytes());
+        }
+        WireKind::Policy { policy } => {
+            out.push(7);
+            out.push(policy.photos as u8);
+            out.extend_from_slice(&policy.issued.to_le_bytes());
+            push_field(&mut out, policy.sig.as_bytes());
+        }
     }
     out
 }
@@ -781,7 +834,7 @@ pub fn trace(message: impl FnOnce() -> String) {
 }
 
 
-fn now_millis() -> u64 {
+pub(crate) fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -869,7 +922,7 @@ fn encode_message_at(
     };
     let bytes = serde_json::to_vec(&envelope)?;
     if bytes.len() > MAX_GOSSIP_MESSAGE_SIZE {
-        bail_tr!("Message is too large to send", "сообщение слишком большое", "повідомлення завелике");
+        bail_tr!("Message is too large to send", "сообщение слишком большое", "повідомлення завелике", "Poruka je prevelika za slanje");
     }
     Ok(bytes)
 }
@@ -903,6 +956,8 @@ struct Verified {
     /// Already held to [`admin::ROLES`]: a tag this build does not know
     /// arrives here as no role at all.
     role: String,
+    /// When the author says they sent it, by their own clock.
+    ts: u64,
     session: u64,
     seq: u64,
     kind: WireKind,
@@ -917,6 +972,22 @@ struct Verified {
 /// wrong, and a peer running another build - do not pass unnoticed (see
 /// [`report_rejection`]).
 fn verify_message(topic: &TopicId, raw: &[u8]) -> Result<Verified, Reject> {
+    let verified = verify_signed(topic, raw)?;
+    // Checked after the signature, so a reported skew is one a real
+    // participant claimed rather than anything a stranger can inject.
+    let skew = now_millis().abs_diff(verified.ts);
+    if skew > MAX_CLOCK_SKEW.as_millis() as u64 {
+        return Err(Reject::Skew(skew));
+    }
+    Ok(verified)
+}
+
+/// [`verify_message`] without the replay window: whether this was signed as
+/// it stands, however long ago.
+///
+/// Only for reading history back (see [`crate::ledger`]). Anything arriving
+/// from the room goes through [`verify_message`].
+fn verify_signed(topic: &TopicId, raw: &[u8]) -> Result<Verified, Reject> {
     if raw.len() > MAX_GOSSIP_MESSAGE_SIZE {
         return Err(Reject::Invalid);
     }
@@ -939,6 +1010,10 @@ fn verify_message(topic: &TopicId, raw: &[u8]) -> Result<Verified, Reject> {
         }
         // A hex node id, nothing longer.
         WireKind::Resend { author, .. } if author.len() != 64 => return Err(Reject::Invalid),
+        WireKind::HiddenNick { nickname } if nickname.chars().count() > MAX_NICKNAME_CHARS => {
+            return Err(Reject::Invalid)
+        }
+        WireKind::Policy { policy } if policy.sig.len() > 128 => return Err(Reject::Invalid),
         WireKind::Admin { action, cert, .. }
             if !admin_action_is_sane(action)
                 || cert.as_ref().is_some_and(|cert| !cert.is_sane()) =>
@@ -973,15 +1048,8 @@ fn verify_message(topic: &TopicId, raw: &[u8]) -> Result<Verified, Reject> {
         )
         .map_err(|_| Reject::Invalid)?;
 
-    // Checked after the signature, so a reported skew is one a real
-    // participant claimed rather than anything a stranger can inject.
-    let skew = now_millis().abs_diff(envelope.ts);
-    if skew > MAX_CLOCK_SKEW.as_millis() as u64 {
-        return Err(Reject::Skew(skew));
-    }
-
-    // Only now, on a message that is signed by its sender and inside the
-    // replay window, is the order inside it worth any crypto of its own. The
+    // Only now, on a message that is signed by its sender, is the order
+    // inside it worth any crypto of its own. The
     // envelope's timestamp is what the admin signature covers, which is what
     // ties an order to one moment and one group.
     if let WireKind::Admin { action, cert, sig } = &envelope.kind {
@@ -1000,6 +1068,9 @@ fn verify_message(topic: &TopicId, raw: &[u8]) -> Result<Verified, Reject> {
             cert,
             sig,
         },
+        WireKind::HiddenNick { nickname } => {
+            WireKind::HiddenNick { nickname: sanitize_line(&nickname, MAX_NICKNAME_CHARS) }
+        }
         other => other,
     };
     Ok(Verified {
@@ -1009,6 +1080,7 @@ fn verify_message(topic: &TopicId, raw: &[u8]) -> Result<Verified, Reject> {
         // The signature covers the tag as it was claimed; what this build
         // does not recognise is simply not drawn.
         role: admin::canonical_role(&envelope.role),
+        ts: envelope.ts,
         session: envelope.session,
         seq: envelope.seq,
         kind,
@@ -1032,10 +1104,10 @@ fn admin_action_is_sane(action: &AdminAction) -> bool {
     }
     match action {
         AdminAction::DeleteMessage { mid } => mid.len() <= admin::MAX_MESSAGE_ID_CHARS,
-        AdminAction::SetNickname { nickname, .. } => {
+        AdminAction::SetNickname { nickname, .. } | AdminAction::SetHiddenNick { nickname, .. } => {
             nickname.chars().count() <= MAX_NICKNAME_CHARS
         }
-        AdminAction::SetNickColor { .. } => true,
+        AdminAction::SetNickColor { .. } | AdminAction::ForceUpdate {} => true,
         // An order may only name a role this build has, so an invented tag
         // is thrown away with the message rather than quietly ignored.
         AdminAction::SetRole { role, .. } => admin::is_role_tag(role),
@@ -1055,6 +1127,10 @@ fn admin_action_is_sane(action: &AdminAction) -> bool {
 fn sanitize_admin_action(action: AdminAction) -> AdminAction {
     match action {
         AdminAction::SetNickname { target, nickname } => AdminAction::SetNickname {
+            target,
+            nickname: sanitize_line(&nickname, MAX_NICKNAME_CHARS),
+        },
+        AdminAction::SetHiddenNick { target, nickname } => AdminAction::SetHiddenNick {
             target,
             nickname: sanitize_line(&nickname, MAX_NICKNAME_CHARS),
         },
@@ -1503,6 +1579,10 @@ impl PeerBook {
         label_for(id, self.peers.get(id).and_then(|s| s.nickname.as_deref()))
     }
 
+    fn nickname(&self, id: &PublicKey) -> Option<&str> {
+        self.peers.get(id)?.nickname.as_deref()
+    }
+
     fn contains(&self, id: &PublicKey) -> bool {
         self.peers.contains_key(id)
     }
@@ -1801,11 +1881,20 @@ impl Rendezvous {
 // Node and topic lifecycle
 // ---------------------------------------------------------------------------
 
+/// How long the certificate the root's client writes for itself lasts.
+const LINK_CERT_LIFETIME: u64 = 30 * 86_400;
+
 struct ActiveNode {
     endpoint: Endpoint,
     gossip: Gossip,
     router: Router,
     node_id: String,
+    /// What administrators may ask this client about (see [`crate::ledger`]).
+    ledger: Ledger,
+    /// The photos this client has and hands on (see [`crate::photos`]).
+    photos: Photos,
+    /// Administration sites asking whose they are (see [`crate::link`]).
+    desk: Desk,
 }
 
 struct ActiveTopic {
@@ -1821,6 +1910,14 @@ fn emit(evt_tx: &mpsc::Sender<NetEvent>, notify: &Notify, event: NetEvent) {
 }
 
 async fn bind_node(secret_key: SecretKey) -> Result<ActiveNode> {
+    bind_node_with(secret_key, |router| router).await
+}
+
+/// The same with more protocols answered: CSAP has one of its own.
+async fn bind_node_with(
+    secret_key: SecretKey,
+    more: impl FnOnce(RouterBuilder) -> RouterBuilder,
+) -> Result<ActiveNode> {
     let endpoint = Endpoint::builder()
         .secret_key(secret_key)
         // Publishes our own record, and resolves other people's through the
@@ -1850,15 +1947,24 @@ async fn bind_node(secret_key: SecretKey) -> Result<ActiveNode> {
         .await
         .context("Failed to start gossip")?;
 
+    let ledger = Ledger::default();
+    let photos = Photos::default();
+    let desk = Desk::default();
     let router = Router::builder(endpoint.clone())
         .accept(GOSSIP_ALPN, gossip.clone())
-        .spawn();
+        .accept(ADMIN_ALPN, ledger.clone())
+        .accept(PHOTO_ALPN, photos.clone())
+        .accept(LINK_ALPN, desk.clone());
+    let router = more(router).spawn();
 
     Ok(ActiveNode {
         endpoint,
         gossip,
         router,
         node_id,
+        ledger,
+        photos,
+        desk,
     })
 }
 
@@ -1905,6 +2011,7 @@ fn broadcast_config() -> PlumtreeConfig {
 
 fn subscribe_topic(node: &ActiveNode, room: &str, bootstrap: Vec<NodeId>) -> ActiveTopic {
     let topic_id = topic_id_from_room(room);
+    node.ledger.open(topic_id);
     let own = node.endpoint.node_id();
     let opts = JoinOptions::with_bootstrap(bootstrap.into_iter().filter(|id| *id != own));
     let (sender, receiver) = node.gossip.subscribe_with_opts(topic_id, opts).split();
@@ -1953,7 +2060,7 @@ pub fn start_network(
             Ok(rt) => rt,
             Err(err) => {
                 let _ = evt_tx.send(NetEvent::SystemMessage(tr!(
-                    "Failed to start async runtime: {err}", "Не удалось запустить сетевую часть: {err}", "Не вдалося запустити мережеву частину: {err}"
+                    "Failed to start async runtime: {err}", "Не удалось запустить сетевую часть: {err}", "Не вдалося запустити мережеву частину: {err}", "Mreža nije mogla da se pokrene: {err}"
                 )));
                 notify();
                 return;
@@ -2069,9 +2176,25 @@ struct Session {
     /// out. Orders signed by these keys are refused even though their
     /// certificates still check out.
     revoked: HashSet<PublicKey>,
+    /// Whether the hidden nickname goes out with the next announcement: after
+    /// it changed, and when somebody arrives who has not heard it.
+    hidden_due: bool,
+    /// Whether anybody here may still remember one of ours, so that taking it
+    /// off has to be said too.
+    hidden_known: bool,
+    /// What the root allows, by group. Kept across a change of room.
+    policies: HashMap<TopicId, Policy>,
+    /// When to repeat the policy for somebody who has just arrived. Whoever
+    /// is first says it, and the others hear that and keep quiet.
+    policy_due: Option<Instant>,
 }
 
 impl Session {
+    /// Whether the root allows photos in the current room.
+    fn photos_allowed(&self) -> bool {
+        self.topic.as_ref().and_then(|t| self.policies.get(&t.topic_id)).is_some_and(|p| p.photos)
+    }
+
     /// Whether `peer` is under a timeout right now. Lapsed ones are forgotten
     /// as they are noticed, so the map holds what is still in force.
     fn is_muted(&mut self, peer: &PublicKey) -> bool {
@@ -2090,6 +2213,9 @@ impl Session {
     }
 
     fn reset_room_state(&mut self) {
+        if let Some(ledger) = self.ledger() {
+            ledger.clear();
+        }
         self.peers.clear();
         self.seen.clear();
         self.delivery.clear();
@@ -2104,6 +2230,10 @@ impl Session {
         self.announce_pending = false;
         self.was_isolated = true;
         self.joined_at = Instant::now();
+        // Nobody in a new room has heard ours.
+        self.hidden_due = true;
+        self.hidden_known = false;
+        self.policy_due = None;
         // A different room has a different rendezvous record.
         self.last_record = None;
         self.isolated_since = Some(Instant::now());
@@ -2137,6 +2267,10 @@ impl Session {
         }
     }
 
+
+    fn ledger(&self) -> Option<&Ledger> {
+        self.node.as_ref().map(|node| &node.ledger)
+    }
 
     /// Cheap clones of what the async helpers need, so they never hold a
     /// borrow of `self` across an `await` that also mutates it.
@@ -2191,9 +2325,13 @@ async fn network_loop(
         mutes: HashMap::new(),
         admin_cert: None,
         revoked: HashSet::new(),
+        hidden_due: true,
+        hidden_known: false,
+        policies: HashMap::new(),
+        policy_due: None,
     };
 
-    publish_status(&evt_tx, &notify, &mut session, false, &tr!("CONNECTING...", "ПОДКЛЮЧЕНИЕ...", "ПІДКЛЮЧЕННЯ..."));
+    publish_status(&evt_tx, &notify, &mut session, false, &tr!("CONNECTING...", "ПОДКЛЮЧЕНИЕ...", "ПІДКЛЮЧЕННЯ...", "POVEZIVANJE..."));
     start_session(
         &evt_tx,
         &notify,
@@ -2260,7 +2398,7 @@ async fn network_loop(
                     emit(
                         &evt_tx,
                         &notify,
-                        NetEvent::SystemMessage(tr!("Reconnecting to the room...", "Переподключаемся к группе...", "Перепідключаємося до групи...").into()),
+                        NetEvent::SystemMessage(tr!("Reconnecting to the room...", "Переподключаемся к группе...", "Перепідключаємося до групи...", "Ponovo se povezujemo sa grupom...").into()),
                     );
                 }
             }
@@ -2284,7 +2422,7 @@ async fn network_loop(
                             emit(
                                 &evt_tx,
                                 &notify,
-                                NetEvent::SystemMessage(tr!("{label} left the room", "{label} выходит из группы", "{label} виходить з групи")),
+                                NetEvent::SystemMessage(tr!("{label} left the room", "{label} выходит из группы", "{label} виходить з групи", "{label} izlazi iz grupe")),
                             );
                         }
                     }
@@ -2294,7 +2432,8 @@ async fn network_loop(
                         NetEvent::SystemMessage(tr!(
                             "Lost contact with {n} peers - reconnecting...",
                                 "Пропала связь с участниками ({n}), переподключаемся...",
-                                "Зник зв'язок з учасниками ({n}), перепідключаємося..."
+                                "Зник зв'язок з учасниками ({n}), перепідключаємося...",
+                                "Izgubljena je veza sa učesnicima ({n}), ponovo se povezujemo..."
                         )),
                     ),
                 }
@@ -2491,6 +2630,18 @@ async fn announce(session: &mut Session, secret_key: &SecretKey, reach: Reach) {
     ) else {
         return;
     };
+    if let Some(ledger) = session.ledger()
+        && !matches!(reach, Reach::Leaving)
+    {
+        let profile = &session.profile;
+        ledger.record_own(
+            &topic_id,
+            now_millis(),
+            (profile.nickname.clone(), profile.nick_color, profile.role.clone()),
+            matches!(reach, Reach::Hello),
+            &bytes,
+        );
+    }
     match reach {
         Reach::Neighbors => {
             let _ = sender.broadcast_neighbors(bytes.into()).await;
@@ -2499,6 +2650,49 @@ async fn announce(session: &mut Session, secret_key: &SecretKey, reach: Reach) {
             let _ = sender.broadcast(bytes.into()).await;
         }
     }
+    if session.hidden_due && matches!(reach, Reach::Everyone | Reach::Hello) {
+        session.hidden_due = false;
+        let nickname = sanitize_line(&session.profile.hidden_nick, MAX_NICKNAME_CHARS);
+        if !nickname.is_empty() || session.hidden_known {
+            session.hidden_known = !nickname.is_empty();
+            say(session, secret_key, WireKind::HiddenNick { nickname }).await;
+        }
+    }
+}
+
+/// Floods one message that is not part of the chat stream.
+async fn say(session: &Session, secret_key: &SecretKey, kind: WireKind) {
+    let Some((_, sender, topic_id, _)) = session.handles() else { return };
+    let encoded = encode_message(&topic_id, secret_key, &session.profile, session.send_session, session.send_seq, kind);
+    if let Ok(bytes) = encoded {
+        let _ = sender.broadcast(bytes.into()).await;
+    }
+}
+
+/// Takes in what the root allows in the current room, if it is news and really
+/// the root's. Says whether it was.
+fn hear_policy(
+    evt_tx: &mpsc::Sender<NetEvent>,
+    notify: &Notify,
+    session: &mut Session,
+    policy: &Policy,
+) -> bool {
+    let Some(topic) = session.topic.as_ref().map(|t| t.topic_id) else { return false };
+    let known = session.policies.get(&topic).map_or(0, |p| p.issued);
+    if policy.issued <= known || !admin::verify_policy(&topic, policy, now_millis()) {
+        return false;
+    }
+    session.policies.insert(topic, policy.clone());
+    emit(
+        evt_tx,
+        notify,
+        NetEvent::PolicyHeard {
+            topic: HEXLOWER.encode(topic.as_bytes()),
+            policy: serde_json::to_string(policy).unwrap_or_default(),
+        },
+    );
+    emit(evt_tx, notify, NetEvent::PhotosAllowed(policy.photos));
+    true
 }
 
 /// Chases chat messages that never arrived, and writes off the ones nobody
@@ -2515,14 +2709,23 @@ async fn run_repairs(
 ) {
     let now = Instant::now();
 
+    if session.policy_due.is_some_and(|due| due <= now) {
+        session.policy_due = None;
+        let policy = session.topic.as_ref().and_then(|t| session.policies.get(&t.topic_id)).cloned();
+        if let Some(policy) = policy {
+            say(session, secret_key, WireKind::Policy { policy }).await;
+        }
+    }
+
     for (author, count) in session.delivery.abandon_stale(now) {
         let label = session.peers.label(&author);
         let notice = if count == 1 {
-            tr!("A message from {label} never arrived.", "Сообщение от {label} не дошло.", "Повідомлення від {label} не дійшло.")
+            tr!("A message from {label} never arrived.", "Сообщение от {label} не дошло.", "Повідомлення від {label} не дійшло.", "Jedna poruka od {label} nije stigla.")
         } else {
             tr!("{count} messages from {label} never arrived.",
                 "Не дошли сообщения от {label}: {count}.",
-                "Не дійшли повідомлення від {label}: {count}.")
+                "Не дійшли повідомлення від {label}: {count}.",
+                "Nisu stigle poruke od {label}: {count}.")
         };
         emit(evt_tx, notify, NetEvent::SystemMessage(notice));
     }
@@ -2679,6 +2882,11 @@ async fn start_session(
     session.reset_room_state();
     match bind_node(secret_key).await {
         Ok(node) => {
+            node.ledger.set_revoked(&session.revoked);
+            node.desk.open({
+                let (evt_tx, notify) = (evt_tx.clone(), notify.clone());
+                Arc::new(move |asked| emit(&evt_tx, &notify, NetEvent::LinkRequested(asked)))
+            });
             if let Some(room) = room {
                 session.topic = Some(subscribe_topic(&node, room, Vec::new()));
                 session.rendezvous = Some(Rendezvous::new(room));
@@ -2693,6 +2901,7 @@ async fn start_session(
                 },
             );
             session.node = Some(node);
+            emit(evt_tx, notify, NetEvent::PhotosAllowed(session.photos_allowed()));
             session.bound_at = Some(Instant::now());
             session.warned_no_relay = false;
             // Advertise ourselves and look for the room straight away, rather
@@ -2701,11 +2910,11 @@ async fn start_session(
             refresh_status(evt_tx, notify, session);
         }
         Err(err) => {
-            publish_status(evt_tx, notify, session, false, &tr!("OFFLINE", "НЕ В СЕТИ", "НЕ В МЕРЕЖІ"));
+            publish_status(evt_tx, notify, session, false, &tr!("OFFLINE", "НЕ В СЕТИ", "НЕ В МЕРЕЖІ", "VAN MREŽE"));
             emit(
                 evt_tx,
                 notify,
-                NetEvent::SystemMessage(tr!("Network init error: {err}", "Ошибка запуска сети: {err}", "Помилка запуску мережі: {err}")),
+                NetEvent::SystemMessage(tr!("Network init error: {err}", "Ошибка запуска сети: {err}", "Помилка запуску мережі: {err}", "Greška pri pokretanju mreže: {err}")),
             );
         }
     }
@@ -2740,11 +2949,11 @@ async fn handle_command(
                 emit(
                     evt_tx,
                     notify,
-                    NetEvent::SystemMessage(tr!("Could not apply that identity key.", "Не удалось применить этот ключ.", "Не вдалося застосувати цей ключ.").into()),
+                    NetEvent::SystemMessage(tr!("Could not apply that identity key.", "Не удалось применить этот ключ.", "Не вдалося застосувати цей ключ.", "Taj ključ nije moguće primeniti.").into()),
                 );
                 return;
             };
-            publish_status(evt_tx, notify, session, false, &tr!("SWITCHING ID...", "СМЕНА ID...", "ЗМІНА ID..."));
+            publish_status(evt_tx, notify, session, false, &tr!("SWITCHING ID...", "СМЕНА ID...", "ЗМІНА ID...", "MENJAMO ID..."));
             announce(session, secret_key, Reach::Leaving).await;
             shutdown_session(session).await;
             *secret_key = key.clone();
@@ -2772,7 +2981,8 @@ async fn handle_command(
                     NetEvent::SystemMessage(
                         tr!("Your administrator appointment was made out to your previous                          Peer ID, so it no longer applies.",
                             "Вы были назначены администратором под прежним Peer ID, это назначение больше не действует.",
-                            "Вас призначили адміністратором під попереднім Peer ID, це призначення більше не діє.")
+                            "Вас призначили адміністратором під попереднім Peer ID, це призначення більше не діє.",
+                            "Administratorska prava su glasila na vaš prethodni Peer ID, pa više ne važe.")
                             .into(),
                     ),
                 );
@@ -2789,7 +2999,7 @@ async fn handle_command(
             // of the group they are in.
             let Some(room) = room_or_none(Some(&room)) else { return };
             if session.node.is_none() {
-                emit(evt_tx, notify, NetEvent::SystemMessage(tr!("Node is offline", "Нет подключения к сети", "Немає підключення до мережі").into()));
+                emit(evt_tx, notify, NetEvent::SystemMessage(tr!("Node is offline", "Нет подключения к сети", "Немає підключення до мережі", "Nema veze sa mrežom").into()));
                 return;
             }
             if session
@@ -2829,7 +3039,8 @@ async fn handle_command(
                     NetEvent::SystemMessage(
                         tr!("You are timed out - the message was not sent.",
                             "У вас тайм-аут, сообщение не отправлено.",
-                            "У вас тайм-аут, повідомлення не надіслано.").into(),
+                            "У вас тайм-аут, повідомлення не надіслано.",
+                            "Imate tajm-aut, poruka nije poslata.").into(),
                     ),
                 );
                 return;
@@ -2841,11 +3052,23 @@ async fn handle_command(
                     NetEvent::SystemMessage(
                         tr!("You are not in a group - the message was not sent.",
                             "Вы не в группе, сообщение не отправлено.",
-                            "Ви не в групі, повідомлення не надіслано.").into(),
+                            "Ви не в групі, повідомлення не надіслано.",
+                            "Niste u grupi, poruka nije poslata.").into(),
                     ),
                 );
                 return;
             };
+            if PhotoRef::parse(&text).is_some() && !session.photos_allowed() {
+                emit(
+                    evt_tx,
+                    notify,
+                    NetEvent::SystemMessage(tr!("Photos are not allowed in this group.",
+                        "В этой группе фото отправлять нельзя.",
+                        "У цій групі фото надсилати не можна.",
+                        "U ovoj grupi slanje fotografija nije dozvoljeno.")),
+                );
+                return;
+            }
             session.send_seq += 1;
             let seq = session.send_seq;
             match encode_message(
@@ -2854,9 +3077,12 @@ async fn handle_command(
                 &session.profile,
                 session.send_session,
                 seq,
-                WireKind::Chat { text, mid },
+                WireKind::Chat { text, mid: mid.clone() },
             ) {
                 Ok(bytes) => {
+                    if let Some(ledger) = session.ledger() {
+                        ledger.record(&topic_id, now_millis(), Some(&mid), &bytes);
+                    }
                     // Kept verbatim: a repair must replay these exact bytes,
                     // since re-signing would change the gossip message id and
                     // defeat every peer's de-duplication.
@@ -2865,14 +3091,14 @@ async fn handle_command(
                         emit(
                             evt_tx,
                             notify,
-                            NetEvent::SystemMessage(tr!("Broadcast error: {err}", "Ошибка отправки: {err}", "Помилка надсилання: {err}")),
+                            NetEvent::SystemMessage(tr!("Broadcast error: {err}", "Ошибка отправки: {err}", "Помилка надсилання: {err}", "Greška pri slanju: {err}")),
                         );
                     }
                 }
                 Err(err) => emit(
                     evt_tx,
                     notify,
-                    NetEvent::SystemMessage(tr!("Could not send: {err}", "Не удалось отправить: {err}", "Не вдалося надіслати: {err}")),
+                    NetEvent::SystemMessage(tr!("Could not send: {err}", "Не удалось отправить: {err}", "Не вдалося надіслати: {err}", "Slanje nije uspelo: {err}")),
                 ),
             }
         }
@@ -2900,6 +3126,9 @@ async fn handle_command(
                     session.revoked.insert(key);
                 }
             }
+            if let Some(ledger) = session.ledger() {
+                ledger.set_revoked(&session.revoked);
+            }
             emit(
                 evt_tx,
                 notify,
@@ -2913,7 +3142,59 @@ async fn handle_command(
             session.profile = profile;
             send_admin_order(evt_tx, notify, session, secret_key, action).await;
         }
+        NetCommand::OfferPhoto { bytes } => {
+            if let Some(node) = &session.node {
+                node.photos.add(bytes);
+            }
+        }
+        NetCommand::FetchPhoto { photo } => fetch_photo(evt_tx, notify, session, photo, None),
+        NetCommand::AllowPhotos { allowed } => {
+            let Some(topic) = session.topic.as_ref().map(|t| t.topic_id) else { return };
+            let Some(policy) = admin::issue_policy(&topic, allowed, now_millis()) else {
+                emit(
+                    evt_tx,
+                    notify,
+                    NetEvent::SystemMessage(tr!("Only the root administrator can allow photos.",
+                        "Разрешать фото может только главный администратор (root).",
+                        "Дозволяти фото може лише головний адміністратор (root).",
+                        "Samo glavni administrator (root) može da dozvoli fotografije.")),
+                );
+                return;
+            };
+            hear_policy(evt_tx, notify, session, &policy);
+            say(session, secret_key, WireKind::Policy { policy }).await;
+        }
+        NetCommand::RestorePolicies { policies } => {
+            for (topic, policy) in policies {
+                let topic = HEXLOWER_PERMISSIVE
+                    .decode(topic.as_bytes())
+                    .ok()
+                    .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
+                    .map(TopicId::from_bytes);
+                let (Some(topic), Ok(policy)) = (topic, serde_json::from_str::<Policy>(&policy)) else { continue };
+                if admin::verify_policy(&topic, &policy, now_millis()) {
+                    session.policies.insert(topic, policy);
+                }
+            }
+            emit(evt_tx, notify, NetEvent::PhotosAllowed(session.photos_allowed()));
+        }
+        NetCommand::AcceptLink { site } => {
+            let Some(node) = &session.node else { return };
+            let name = sanitize_line(&session.profile.nickname, MAX_NICKNAME_CHARS);
+            let own = secret_key.public().to_string();
+            // The root carries no certificate, so it writes itself one: that is
+            // how its site proves whose it is.
+            let cert = admin::issue_cert(&own, &name, LINK_CERT_LIFETIME, now_millis())
+                .or_else(|| session.admin_cert.clone());
+            node.desk.answer(Answer::Accepted { name, link: Link::sign(secret_key, &site), cert });
+        }
+        NetCommand::RefuseLink { not_admin } => {
+            if let Some(node) = &session.node {
+                node.desk.answer(if not_admin { Answer::NotAdmin } else { Answer::Declined });
+            }
+        }
         NetCommand::Announce { profile } => {
+            session.hidden_due |= session.profile.hidden_nick != profile.hidden_nick;
             session.profile = profile;
             // A profile edit should reach everyone promptly, so skip the
             // heartbeat debounce for it.
@@ -2948,7 +3229,8 @@ async fn send_admin_order(
             notify,
             NetEvent::SystemMessage(tr!("You are not in a group - the order was not given.",
                 "Вы не в группе, команда не отправлена.",
-                "Ви не в групі, команду не надіслано.").into()),
+                "Ви не в групі, команду не надіслано.",
+                "Niste u grupi, komanda nije poslata.").into()),
         );
         return;
     };
@@ -2983,7 +3265,8 @@ async fn send_admin_order(
                     NetEvent::SystemMessage(
                         tr!("You are not an administrator - the order was not given.",
                             "Вы не администратор, команда не отправлена.",
-                            "Ви не адміністратор, команду не надіслано.").into(),
+                            "Ви не адміністратор, команду не надіслано.",
+                            "Niste administrator, komanda nije poslata.").into(),
                     ),
                 );
                 return;
@@ -2995,7 +3278,8 @@ async fn send_admin_order(
                     NetEvent::SystemMessage(
                         tr!("Only the root administrator can appoint or remove administrators.",
                             "Назначать и снимать администраторов может только главный администратор (root).",
-                            "Призначати й знімати адміністраторів може лише головний адміністратор (root).")
+                            "Призначати й знімати адміністраторів може лише головний адміністратор (root).",
+                            "Samo glavni administrator (root) može da postavlja i uklanja administratore.")
                             .into(),
                     ),
                 );
@@ -3023,11 +3307,14 @@ async fn send_admin_order(
         ts,
     ) {
         Ok(bytes) => {
+            if let Some(ledger) = session.ledger() {
+                ledger.record(&topic_id, ts, None, &bytes);
+            }
             if let Err(err) = sender.broadcast(bytes.into()).await {
                 emit(
                     evt_tx,
                     notify,
-                    NetEvent::SystemMessage(tr!("The order was not sent: {err}", "Команда не отправлена: {err}", "Команду не надіслано: {err}")),
+                    NetEvent::SystemMessage(tr!("The order was not sent: {err}", "Команда не отправлена: {err}", "Команду не надіслано: {err}", "Komanda nije poslata: {err}")),
                 );
                 return;
             }
@@ -3036,7 +3323,7 @@ async fn send_admin_order(
             emit(
                 evt_tx,
                 notify,
-                NetEvent::SystemMessage(tr!("The order was not sent: {err}", "Команда не отправлена: {err}", "Команду не надіслано: {err}")),
+                NetEvent::SystemMessage(tr!("The order was not sent: {err}", "Команда не отправлена: {err}", "Команду не надіслано: {err}", "Komanda nije poslata: {err}")),
             );
             return;
         }
@@ -3113,6 +3400,19 @@ fn apply_admin_order(
             _ => {}
         }
     }
+    if let Some(ledger) = session.ledger() {
+        match action {
+            AdminAction::DeleteMessage { mid } => {
+                if let Some(topic) = &session.topic {
+                    ledger.forget(&topic.topic_id, mid);
+                }
+            }
+            AdminAction::GrantAdmin { .. } | AdminAction::RevokeAdmin { .. } => {
+                ledger.set_revoked(&session.revoked);
+            }
+            _ => {}
+        }
+    }
 
     emit(
         evt_tx,
@@ -3170,6 +3470,7 @@ async fn join_room(
             invite_ticket: invite_ticket_for_room(room),
         },
     );
+    emit(evt_tx, notify, NetEvent::PhotosAllowed(session.photos_allowed()));
     run_bootstrap(session);
     // Out of "NO GROUP" straight away, rather than at whatever the next
     // heartbeat or peer event happens to be.
@@ -3188,7 +3489,7 @@ async fn handle_connect_target(
         return;
     }
     let Some(node) = session.node.as_ref() else {
-        emit(evt_tx, notify, NetEvent::SystemMessage(tr!("Node is offline", "Нет подключения к сети", "Немає підключення до мережі").into()));
+        emit(evt_tx, notify, NetEvent::SystemMessage(tr!("Node is offline", "Нет подключения к сети", "Немає підключення до мережі", "Nema veze sa mrežom").into()));
         return;
     };
     let endpoint = node.endpoint.clone();
@@ -3220,7 +3521,7 @@ async fn handle_connect_target(
                 emit(
                     evt_tx,
                     notify,
-                    NetEvent::SystemMessage(tr!("Already in room '{}'.", "Вы уже в группе «{}».", "Ви вже в групі «{}».", ticket.room)),
+                    NetEvent::SystemMessage(tr!("Already in room '{}'.", "Вы уже в группе «{}».", "Ви вже в групі «{}».", "Već ste u grupi „{}”.", ticket.room)),
                 );
                 run_bootstrap(session);
                 return;
@@ -3231,7 +3532,7 @@ async fn handle_connect_target(
                 evt_tx,
                 notify,
                 NetEvent::SystemMessage(tr!(
-                    "Joined room '{}' via invite ticket.", "Вы вошли в группу «{}» по приглашению.", "Ви увійшли до групи «{}» за запрошенням.",
+                    "Joined room '{}' via invite ticket.", "Вы вошли в группу «{}» по приглашению.", "Ви увійшли до групи «{}» за запрошенням.", "Ušli ste u grupu „{}” preko pozivnice.",
                     ticket.room
                 )),
             );
@@ -3242,7 +3543,7 @@ async fn handle_connect_target(
                     emit(
                         evt_tx,
                         notify,
-                        NetEvent::SystemMessage(tr!("That is your own Peer ID.", "Это ваш собственный Peer ID.", "Це ваш власний Peer ID.").into()),
+                        NetEvent::SystemMessage(tr!("That is your own Peer ID.", "Это ваш собственный Peer ID.", "Це ваш власний Peer ID.", "To je vaš Peer ID.").into()),
                     );
                     return;
                 }
@@ -3256,7 +3557,8 @@ async fn handle_connect_target(
                             tr!("Join a group first, or paste an invite code instead - a Peer ID \
                              on its own does not say which group to meet in.",
                                 "Сначала войдите в группу или вставьте код приглашения: по одному Peer ID непонятно, в какой группе встречаться.",
-                                "Спершу увійдіть до групи або вставте код запрошення: за самим Peer ID незрозуміло, у якій групі зустрічатися.")
+                                "Спершу увійдіть до групи або вставте код запрошення: за самим Peer ID незрозуміло, у якій групі зустрічатися.",
+                                "Prvo uđite u grupu ili nalepite kod pozivnice: sam Peer ID ne govori u kojoj grupi da se nađete.")
                                 .into(),
                         ),
                     );
@@ -3267,14 +3569,14 @@ async fn handle_connect_target(
                         evt_tx,
                         notify,
                         NetEvent::SystemMessage(tr!(
-                            "Connecting to peer {}...", "Подключаемся к {}...", "Підключаємося до {}...",
+                            "Connecting to peer {}...", "Подключаемся к {}...", "Підключаємося до {}...", "Povezujemo se sa {}...",
                             short_id(&peer_id.to_string())
                         )),
                     ),
                     Err(err) => emit(
                         evt_tx,
                         notify,
-                        NetEvent::SystemMessage(tr!("Connect error: {err}", "Ошибка подключения: {err}", "Помилка підключення: {err}")),
+                        NetEvent::SystemMessage(tr!("Connect error: {err}", "Ошибка подключения: {err}", "Помилка підключення: {err}", "Greška pri povezivanju: {err}")),
                     ),
                 }
             }
@@ -3284,7 +3586,8 @@ async fn handle_connect_target(
                 NetEvent::SystemMessage(tr!(
                     "Not a Peer ID or invite ticket ({ticket_err}). Paste a NodeId or a p2pchat:... code.",
                         "Это не Peer ID и не приглашение ({ticket_err}). Вставьте NodeId или код вида p2pchat:...",
-                        "Це не Peer ID і не запрошення ({ticket_err}). Вставте NodeId або код на кшталт p2pchat:..."
+                        "Це не Peer ID і не запрошення ({ticket_err}). Вставте NodeId або код на кшталт p2pchat:...",
+                        "Ovo nije ni Peer ID ni kod pozivnice ({ticket_err}). Nalepite Peer ID ili kod p2pchat:..."
                 )),
             ),
         },
@@ -3347,11 +3650,21 @@ async fn handle_gossip(
                 return;
             }
 
+            let ledger = session.ledger().cloned().unwrap_or_default();
+            let heard_at = now_millis();
+            ledger.timed(&topic_id, verified.author, heard_at as f64 - verified.ts as f64);
+
             let nickname = (!verified.nickname.is_empty()).then(|| verified.nickname.clone());
             let is_hello = matches!(verified.kind, WireKind::Hello);
             match verified.kind {
                 WireKind::Announce | WireKind::Hello => {
                     let was_known = session.peers.contains(&verified.author);
+                    let renamed = nickname.is_some()
+                        && session.peers.nickname(&verified.author) != nickname.as_deref();
+                    // Arrivals and renames, not every heartbeat.
+                    if !was_known || renamed {
+                        ledger.record(&topic_id, heard_at, None, &msg.content);
+                    }
                     session.peers.seen(verified.author, nickname, now);
                     session.delivery.note_high_water(
                         verified.author,
@@ -3364,7 +3677,7 @@ async fn handle_gossip(
                         emit(
                             evt_tx,
                             notify,
-                            NetEvent::SystemMessage(tr!("{label} joined the room", "{label} теперь в группе", "{label} тепер у групі")),
+                            NetEvent::SystemMessage(tr!("{label} joined the room", "{label} теперь в группе", "{label} тепер у групі", "{label} ulazi u grupu")),
                         );
                     }
                     // Somebody just arrived and asked who is here. Answer,
@@ -3372,17 +3685,24 @@ async fn handle_gossip(
                     // thirty simultaneous arrivals from turning into nine
                     // hundred floods.
                     if is_hello {
+                        session.hidden_due = true;
+                        if session.policies.contains_key(&topic_id) {
+                            let wait = Duration::from_millis(rand::random::<u64>() % 3000);
+                            session.policy_due.get_or_insert(now + wait);
+                        }
                         announce(session, secret_key, Reach::Everyone).await;
                     }
                 }
                 WireKind::Leave => {
                     session.delivery.forget(&verified.author);
+                    ledger.left(&topic_id, &verified.author);
                     if let Some(state) = session.peers.remove(&verified.author) {
+                        ledger.record(&topic_id, heard_at, None, &msg.content);
                         let label = label_for(&verified.author, state.nickname.as_deref());
                         emit(
                             evt_tx,
                             notify,
-                            NetEvent::SystemMessage(tr!("{label} left the room", "{label} выходит из группы", "{label} виходить з групи")),
+                            NetEvent::SystemMessage(tr!("{label} left the room", "{label} выходит из группы", "{label} виходить з групи", "{label} izlazi iz grupe")),
                         );
                     }
                 }
@@ -3409,6 +3729,12 @@ async fn handle_gossip(
                     {
                         return;
                     }
+                    let photo = PhotoRef::parse(&text);
+                    if photo.is_some() && !session.photos_allowed() {
+                        // Not allowed here, whatever the sender's build thinks.
+                        return;
+                    }
+                    ledger.record(&topic_id, heard_at, Some(&mid), &msg.content);
                     let author = label_for(&verified.author, Some(&verified.nickname));
                     emit(
                         evt_tx,
@@ -3424,6 +3750,9 @@ async fn handle_gossip(
                             },
                         },
                     );
+                    if let Some(photo) = photo {
+                        fetch_photo(evt_tx, notify, session, photo, Some(verified.author));
+                    }
                 }
                 WireKind::Resend {
                     author,
@@ -3458,7 +3787,27 @@ async fn handle_gossip(
                             return;
                         }
                     }
+                    ledger.record(&topic_id, heard_at, None, &msg.content);
                     apply_admin_order(evt_tx, notify, session, own, &action);
+                }
+                WireKind::HiddenNick { nickname: hidden } => {
+                    session.peers.seen(verified.author, nickname, now);
+                    emit(
+                        evt_tx,
+                        notify,
+                        NetEvent::HiddenNick { author_id: verified.author.to_string(), nickname: hidden },
+                    );
+                }
+                WireKind::Policy { policy } => {
+                    session.peers.seen(verified.author, nickname, now);
+                    hear_policy(evt_tx, notify, session, &policy);
+                    match session.policies.get(&topic_id) {
+                        // Somebody else has said it already.
+                        Some(ours) if ours.issued == policy.issued => session.policy_due = None,
+                        // They are behind: tell them.
+                        Some(ours) if ours.issued > policy.issued => session.policy_due = Some(now),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -3468,19 +3817,39 @@ async fn handle_gossip(
             emit(
                 evt_tx,
                 notify,
-                NetEvent::SystemMessage(tr!("Busy room - some messages were skipped.", "В группе слишком много сообщений, часть пропущена.", "У групі забагато повідомлень, частину пропущено.").into()),
+                NetEvent::SystemMessage(tr!("Busy room - some messages were skipped.", "В группе слишком много сообщений, часть пропущена.", "У групі забагато повідомлень, частину пропущено.", "U grupi je previše poruka, neke su preskočene.").into()),
             );
         }
     }
+}
+
+/// Fetches a photo in the background: from whoever sent it, or from anybody
+/// else in the room.
+fn fetch_photo(
+    evt_tx: &mpsc::Sender<NetEvent>,
+    notify: &Notify,
+    session: &Session,
+    photo: PhotoRef,
+    author: Option<PublicKey>,
+) {
+    let Some(node) = &session.node else { return };
+    let (endpoint, photos) = (node.endpoint.clone(), node.photos.clone());
+    let mut providers: Vec<PublicKey> = author.into_iter().collect();
+    providers.extend(session.peers.ids().into_iter().filter(|id| Some(*id) != author));
+    let (evt_tx, notify) = (evt_tx.clone(), notify.clone());
+    tokio::spawn(async move {
+        let bytes = photos.fetch(&endpoint, photo.hash, providers).await;
+        emit(&evt_tx, &notify, NetEvent::PhotoFetched { hash: photo.hash, bytes });
+    });
 }
 
 /// Roughly how far off a clock is, in words.
 fn approx_offset(millis: u64) -> String {
     let secs = millis / 1000;
     match secs {
-        0..=90 => tr!("{secs} seconds", "{secs} с", "{secs} с"),
-        91..=5400 => tr!("{} minutes", "{} мин", "{} хв", (secs + 30) / 60),
-        _ => tr!("{} hours", "{} ч", "{} год", (secs + 1800) / 3600),
+        0..=90 => tr!("{secs} seconds", "{secs} с", "{secs} с", "{secs} s"),
+        91..=5400 => tr!("{} minutes", "{} мин", "{} хв", "{} min", (secs + 30) / 60),
+        _ => tr!("{} hours", "{} ч", "{} год", "{} h", (secs + 1800) / 3600),
     }
 }
 
@@ -3517,7 +3886,8 @@ fn report_rejection(
                      (theirs speaks protocol v{theirs}, this one v{PROTOCOL_VERSION}). \
                      You cannot see each other's messages until you both update.",
                         "У кого-то в группе другая версия приложения (у них протокол v{theirs}, у вас v{PROTOCOL_VERSION}). Вы не увидите сообщения друг друга, пока оба не обновитесь.",
-                        "У когось у групі інша версія застосунку (у них протокол v{theirs}, у вас v{PROTOCOL_VERSION}). Ви не бачитимете повідомлень одне одного, доки обоє не оновитеся."
+                        "У когось у групі інша версія застосунку (у них протокол v{theirs}, у вас v{PROTOCOL_VERSION}). Ви не бачитимете повідомлень одне одного, доки обоє не оновитеся.",
+                        "Neko u grupi ima drugu verziju aplikacije (njihov protokol je v{theirs}, vaš v{PROTOCOL_VERSION}). Nećete videti poruke jedno drugog dok oboje ne ažurirate."
                 )),
             );
         }
@@ -3536,6 +3906,7 @@ fn report_rejection(
                      accepted either.",
                         "Сообщения из группы не принимаются: их время расходится с часами этого компьютера (примерно {}). Проверьте дату, время и часовой пояс: пока часы неверны, ваши сообщения тоже не примут.",
                         "Повідомлення з групи не приймаються: їхній час розходиться з годинником цього комп'ютера (приблизно {}). Перевірте дату, час і часовий пояс: доки годинник неправильний, ваших повідомлень теж не приймуть.",
+                        "Poruke iz grupe se ne primaju: njihovo vreme odstupa od sata ovog računara (oko {}). Proverite datum, vreme i vremensku zonu: dok sat nije tačan, ni vaše poruke neće biti primljene.",
                     approx_offset(millis)
                 )),
             );
@@ -3579,14 +3950,14 @@ fn publish_status(
 /// relay entirely - still claimed to be online.
 fn refresh_status(evt_tx: &mpsc::Sender<NetEvent>, notify: &Notify, session: &mut Session) {
     let Some(node) = session.node.as_ref() else {
-        publish_status(evt_tx, notify, session, false, &tr!("OFFLINE", "НЕ В СЕТИ", "НЕ В МЕРЕЖІ"));
+        publish_status(evt_tx, notify, session, false, &tr!("OFFLINE", "НЕ В СЕТИ", "НЕ В МЕРЕЖІ", "VAN MREŽE"));
         return;
     };
     // In no group there is nothing to be connected *to*: peer counts and the
     // relay are beside the point until one is joined, and saying "WAITING FOR
     // PEERS" would promise peers that are never coming.
     if session.topic.is_none() {
-        publish_status(evt_tx, notify, session, false, &tr!("NO GROUP", "НЕТ ГРУППЫ", "НЕМАЄ ГРУПИ"));
+        publish_status(evt_tx, notify, session, false, &tr!("NO GROUP", "НЕТ ГРУППЫ", "НЕМАЄ ГРУПИ", "NEMA GRUPE"));
         return;
     }
     let has_relay = node.endpoint.home_relay().get().ok().flatten().is_some();
@@ -3613,16 +3984,17 @@ fn refresh_status(evt_tx: &mpsc::Sender<NetEvent>, notify: &Notify, session: &mu
                  network is probably blocking it - the app needs outbound UDP, and falls \
                  back to HTTPS on port 443.",
                     "Всё ещё нет связи с relay-сервером. Скорее всего, его блокирует файрвол, VPN или прокси: приложению нужен исходящий UDP, а запасной путь — HTTPS на порту 443.",
-                    "Досі немає зв'язку з relay-сервером. Найімовірніше, його блокує фаєрвол, VPN або проксі: застосунку потрібен вихідний UDP, а запасний шлях — HTTPS на порту 443.")
+                    "Досі немає зв'язку з relay-сервером. Найімовірніше, його блокує фаєрвол, VPN або проксі: застосунку потрібен вихідний UDP, а запасний шлях — HTTPS на порту 443.",
+                    "Još nema veze sa relay serverom. Verovatno je blokira zaštitni zid, VPN ili proksi: aplikaciji treba odlazni UDP, a kao rezerva HTTPS na portu 443.")
                     .into(),
             ),
         );
     }
 
     let (online, text) = match (has_relay, neighbors) {
-        (false, 0) => (false, tr!("CONNECTING...", "ПОДКЛЮЧЕНИЕ...", "ПІДКЛЮЧЕННЯ...").to_string()),
-        (_, 0) => (false, tr!("ONLINE - WAITING FOR PEERS", "В СЕТИ - ЖДЁМ УЧАСТНИКОВ", "У МЕРЕЖІ - ЧЕКАЄМО УЧАСНИКІВ").to_string()),
-        (_, n) => (true, tr!("ONLINE - {known} PEER(S), {n} DIRECT", "В СЕТИ - УЧАСТНИКОВ: {known}, НАПРЯМУЮ: {n}", "У МЕРЕЖІ - УЧАСНИКІВ: {known}, НАПРЯМУ: {n}")),
+        (false, 0) => (false, tr!("CONNECTING...", "ПОДКЛЮЧЕНИЕ...", "ПІДКЛЮЧЕННЯ...", "POVEZIVANJE...").to_string()),
+        (_, 0) => (false, tr!("ONLINE - WAITING FOR PEERS", "В СЕТИ - ЖДЁМ УЧАСТНИКОВ", "У МЕРЕЖІ - ЧЕКАЄМО УЧАСНИКІВ", "NA MREŽI - ČEKAMO UČESNIKE").to_string()),
+        (_, n) => (true, tr!("ONLINE - {known} PEER(S), {n} DIRECT", "В СЕТИ - УЧАСТНИКОВ: {known}, НАПРЯМУЮ: {n}", "У МЕРЕЖІ - УЧАСНИКІВ: {known}, НАПРЯМУ: {n}", "NA MREŽI - UČESNIKA: {known}, DIREKTNO: {n}")),
     };
     publish_status(evt_tx, notify, session, online, &text);
 }

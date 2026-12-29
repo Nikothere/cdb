@@ -191,7 +191,8 @@ impl Update {
     pub fn summary(&self) -> String {
         tr!("version {} is available (you have {CURRENT_VERSION})",
             "доступна версия {} (у вас {CURRENT_VERSION})",
-            "доступна версія {} (у вас {CURRENT_VERSION})", self.version)
+            "доступна версія {} (у вас {CURRENT_VERSION})",
+            "dostupna je verzija {} (imate {CURRENT_VERSION})", self.version)
     }
 
     /// The same, with what the release calls itself and the first line of
@@ -241,7 +242,7 @@ fn client(timeout: Duration) -> Result<reqwest::blocking::Client> {
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)
         .build()
-        .context(tr!("could not start an HTTPS client", "не удалось запустить HTTPS-клиент", "не вдалося запустити HTTPS-клієнт"))
+        .context(tr!("could not start an HTTPS client", "не удалось запустить HTTPS-клиент", "не вдалося запустити HTTPS-клієнт", "HTTPS klijent nije moguće pokrenuti"))
 }
 
 /// Turns one release into an [`Update`], or says why it is of no use here.
@@ -301,18 +302,18 @@ pub fn check(allow_prerelease: bool) -> Result<Option<Update>> {
         .get(&url)
         .header("Accept", "application/vnd.github+json")
         .send()
-        .context(tr!("could not reach GitHub", "нет связи с GitHub", "немає зв'язку з GitHub"))?;
+        .context(tr!("could not reach GitHub", "нет связи с GitHub", "немає зв'язку з GitHub", "nema veze sa GitHub-om"))?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         // A repository with no releases at all answers this way, and that is
         // not an error worth alarming anybody with.
         return Ok(None);
     }
-    let response = response.error_for_status().context(tr!("GitHub refused the request", "GitHub отклонил запрос", "GitHub відхилив запит"))?;
+    let response = response.error_for_status().context(tr!("GitHub refused the request", "GitHub отклонил запрос", "GitHub відхилив запит", "GitHub je odbio zahtev"))?;
 
     let releases: Vec<ApiRelease> = if allow_prerelease {
-        response.json().context(tr!("could not read GitHub's answer", "не удалось прочитать ответ GitHub", "не вдалося прочитати відповідь GitHub"))?
+        response.json().context(tr!("could not read GitHub's answer", "не удалось прочитать ответ GitHub", "не вдалося прочитати відповідь GitHub", "odgovor GitHub-a nije moguće pročitati"))?
     } else {
-        vec![response.json().context(tr!("could not read GitHub's answer", "не удалось прочитать ответ GitHub", "не вдалося прочитати відповідь GitHub"))?]
+        vec![response.json().context(tr!("could not read GitHub's answer", "не удалось прочитать ответ GitHub", "не вдалося прочитати відповідь GitHub", "odgovor GitHub-a nije moguće pročitati"))?]
     };
 
     // The newest usable one, rather than simply the first: the list comes
@@ -341,19 +342,21 @@ fn read_capped(
     if expected > limit {
         bail_tr!("the file is {expected} bytes, which is more than this will download",
             "файл слишком большой: {expected} байт",
-            "файл завеликий: {expected} байт");
+            "файл завеликий: {expected} байт",
+            "datoteka je prevelika: {expected} bajtova");
     }
     let mut out = Vec::with_capacity(expected.min(32 * 1024 * 1024) as usize);
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
-        let read = response.read(&mut chunk).context(tr!("the download stopped early", "скачивание прервалось", "завантаження перервалося"))?;
+        let read = response.read(&mut chunk).context(tr!("the download stopped early", "скачивание прервалось", "завантаження перервалося", "preuzimanje je prekinuto"))?;
         if read == 0 {
             break;
         }
         if out.len() as u64 + read as u64 > limit {
             bail_tr!("the file is larger than this will download",
                 "файл больше допустимого размера",
-                "файл більший за допустимий розмір");
+                "файл більший за допустимий розмір",
+                "datoteka je veća od dozvoljenog");
         }
         out.extend_from_slice(&chunk[..read]);
         progress(out.len() as u64, expected);
@@ -373,6 +376,7 @@ pub fn fetch(update: &Update, progress: impl FnMut(u64, u64)) -> Result<Vec<u8>>
              download it yourself from {}",
                 "у релиза {} нет подписи, установить его отсюда нельзя. Скачайте его сами: {}",
                 "реліз {} не має підпису, встановити його звідси не можна. Завантажте його самі: {}",
+                "izdanje {} nema potpis i ne može se odavde instalirati. Preuzmite ga sami: {}",
             update.tag,
             update.page_url
         );
@@ -384,30 +388,30 @@ pub fn fetch(update: &Update, progress: impl FnMut(u64, u64)) -> Result<Vec<u8>>
     let signature = client
         .get(&signature_url)
         .send()
-        .context(tr!("could not fetch the signature", "не удалось скачать подпись", "не вдалося завантажити підпис"))?
+        .context(tr!("could not fetch the signature", "не удалось скачать подпись", "не вдалося завантажити підпис", "potpis nije moguće preuzeti"))?
         .error_for_status()
-        .context(tr!("could not fetch the signature", "не удалось скачать подпись", "не вдалося завантажити підпис"))?;
+        .context(tr!("could not fetch the signature", "не удалось скачать подпись", "не вдалося завантажити підпис", "potpis nije moguće preuzeti"))?;
     let signature = read_capped(signature, MAX_SIGNATURE_BYTES, 0, |_, _| {})?;
     let signature = String::from_utf8(signature)
-        .context(tr!("the signature is not text", "файл подписи повреждён", "файл підпису пошкоджено"))?
+        .context(tr!("the signature is not text", "файл подписи повреждён", "файл підпису пошкоджено", "datoteka potpisa je oštećena"))?
         .split_whitespace()
         .next()
         .unwrap_or_default()
         .to_string();
     if signature.is_empty() {
-        bail_tr!("the signature file is empty", "файл подписи пуст", "файл підпису порожній");
+        bail_tr!("the signature file is empty", "файл подписи пуст", "файл підпису порожній", "datoteka potpisa je prazna");
     }
 
     let binary = client
         .get(&update.asset_url)
         .header("Accept", "application/octet-stream")
         .send()
-        .context(tr!("could not fetch the new build", "не удалось скачать новую версию", "не вдалося завантажити нову версію"))?
+        .context(tr!("could not fetch the new build", "не удалось скачать новую версию", "не вдалося завантажити нову версію", "novu verziju nije moguće preuzeti"))?
         .error_for_status()
-        .context(tr!("could not fetch the new build", "не удалось скачать новую версию", "не вдалося завантажити нову версію"))?;
+        .context(tr!("could not fetch the new build", "не удалось скачать новую версию", "не вдалося завантажити нову версію", "novu verziju nije moguće preuzeti"))?;
     let binary = read_capped(binary, MAX_BINARY_BYTES, update.asset_size, progress)?;
     if binary.is_empty() {
-        bail_tr!("the downloaded file is empty", "скачанный файл пуст", "завантажений файл порожній");
+        bail_tr!("the downloaded file is empty", "скачанный файл пуст", "завантажений файл порожній", "preuzeta datoteka je prazna");
     }
 
     // The one check that matters. Everything above this line came off the
@@ -417,6 +421,7 @@ pub fn fetch(update: &Update, progress: impl FnMut(u64, u64)) -> Result<Vec<u8>>
             "the signature on release {} is not the root's - nothing was installed",
                 "подпись релиза {} не принадлежит root, ничего не установлено",
                 "підпис релізу {} не належить root, нічого не встановлено",
+                "potpis izdanja {} nije od root-a, ništa nije instalirano",
             update.tag
         );
     }
@@ -425,7 +430,7 @@ pub fn fetch(update: &Update, progress: impl FnMut(u64, u64)) -> Result<Vec<u8>>
 
 /// Where the running binary lives, resolved through any symlink.
 fn current_exe() -> Result<PathBuf> {
-    std::env::current_exe().context(tr!("could not find out which file is running", "не удалось определить, какой файл запущен", "не вдалося визначити, який файл запущено"))
+    std::env::current_exe().context(tr!("could not find out which file is running", "не удалось определить, какой файл запущен", "не вдалося визначити, який файл запущено", "nije moguće utvrditi koja datoteka je pokrenuta"))
 }
 
 /// Whether this copy can replace itself at all, and why not when it cannot.
@@ -436,7 +441,7 @@ fn current_exe() -> Result<PathBuf> {
 /// thirty megabytes is a waste of somebody's connection.
 pub fn can_replace_self() -> Result<()> {
     let exe = current_exe()?;
-    let dir = exe.parent().context(tr!("the running file has no directory", "не удалось определить папку приложения", "не вдалося визначити папку застосунку"))?;
+    let dir = exe.parent().context(tr!("the running file has no directory", "не удалось определить папку приложения", "не вдалося визначити папку застосунку", "nije moguće utvrditi fasciklu aplikacije"))?;
     let probe = dir.join(format!(".p2p-chat-write-test-{}", std::process::id()));
     match std::fs::write(&probe, b"") {
         Ok(()) => {
@@ -448,6 +453,7 @@ pub fn can_replace_self() -> Result<()> {
              Install the new build by hand instead.",
                 "эта копия не может обновить себя: нет прав на запись в {} ({err}). Установите новую версию вручную.",
                 "ця копія не може оновити себе: немає прав на запис у {} ({err}). Встановіть нову версію вручну.",
+                "ova kopija ne može sebe da ažurira: nema prava upisa u {} ({err}). Instalirajte novu verziju ručno.",
             dir.display()
         ),
     }
@@ -481,13 +487,13 @@ pub fn install(binary: &[u8]) -> Result<PathBuf> {
 /// halfway is exercised by the tests on a file of their own, rather than
 /// only ever on the binary that is running.
 fn swap_into_place(exe: &Path, binary: &[u8]) -> Result<()> {
-    let dir = exe.parent().context(tr!("the running file has no directory", "не удалось определить папку приложения", "не вдалося визначити папку застосунку"))?;
+    let dir = exe.parent().context(tr!("the running file has no directory", "не удалось определить папку приложения", "не вдалося визначити папку застосунку", "nije moguće utvrditi fasciklu aplikacije"))?;
 
     // Written beside the binary, not in the temporary directory: the swap is
     // a rename, and a rename only works within one filesystem.
     let staged = dir.join(format!(".p2p-chat-update-{}", std::process::id()));
     std::fs::write(&staged, binary)
-        .with_context(|| tr!("could not write {}", "не удалось записать {}", "не вдалося записати {}", staged.display()))?;
+        .with_context(|| tr!("could not write {}", "не удалось записать {}", "не вдалося записати {}", "nije moguće upisati {}", staged.display()))?;
     if let Err(err) = copy_mode(exe, &staged) {
         let _ = std::fs::remove_file(&staged);
         return Err(err);
@@ -502,14 +508,14 @@ fn swap_into_place(exe: &Path, binary: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&displaced);
         if let Err(err) = std::fs::rename(exe, &displaced) {
             let _ = std::fs::remove_file(&staged);
-            return Err(anyhow::Error::new(err).context(tr!("could not move the running build aside", "не удалось убрать старую версию", "не вдалося прибрати стару версію")));
+            return Err(anyhow::Error::new(err).context(tr!("could not move the running build aside", "не удалось убрать старую версию", "не вдалося прибрати стару версію", "staru verziju nije moguće skloniti")));
         }
         if let Err(err) = std::fs::rename(&staged, exe) {
             // Put the old one back rather than leaving nothing at all where
             // the program used to be.
             let _ = std::fs::rename(&displaced, exe);
             let _ = std::fs::remove_file(&staged);
-            return Err(anyhow::Error::new(err).context(tr!("could not put the new build in place", "не удалось поставить новую версию", "не вдалося поставити нову версію")));
+            return Err(anyhow::Error::new(err).context(tr!("could not put the new build in place", "не удалось поставить новую версию", "не вдалося поставити нову версію", "novu verziju nije moguće postaviti")));
         }
     }
 
@@ -519,7 +525,7 @@ fn swap_into_place(exe: &Path, binary: &[u8]) -> Result<()> {
         // on executing the inode it started from, which no longer has a name.
         if let Err(err) = std::fs::rename(&staged, exe) {
             let _ = std::fs::remove_file(&staged);
-            return Err(anyhow::Error::new(err).context(tr!("could not put the new build in place", "не удалось поставить новую версию", "не вдалося поставити нову версію")));
+            return Err(anyhow::Error::new(err).context(tr!("could not put the new build in place", "не удалось поставить новую версию", "не вдалося поставити нову версію", "novu verziju nije moguće postaviti")));
         }
     }
 
@@ -534,7 +540,7 @@ fn copy_mode(exe: &Path, staged: &Path) -> Result<()> {
 
     let mode = std::fs::metadata(exe).map(|meta| meta.permissions().mode()).unwrap_or(0o755);
     std::fs::set_permissions(staged, std::fs::Permissions::from_mode(mode | 0o100))
-        .context(tr!("could not make the new build executable", "не удалось сделать новую версию исполняемой", "не вдалося зробити нову версію виконуваною"))
+        .context(tr!("could not make the new build executable", "не удалось сделать новую версию исполняемой", "не вдалося зробити нову версію виконуваною", "nova verzija ne može da se učini izvršnom"))
 }
 
 #[cfg(not(unix))]
@@ -562,16 +568,21 @@ pub fn clear_leftovers() {
     }
 }
 
+/// What a restarted copy is given along with the group to join again.
+pub const REJOIN: &str = "--join";
+
 /// Starts the build that was just installed, and leaves this process to shut
 /// down behind it.
 ///
 /// The new copy is told it is one (`--updated`), which is what lets it clear
-/// up after the old one and say what it is now running.
-pub fn relaunch(exe: &Path) -> Result<()> {
+/// up after the old one and say what it is now running - and, after an update
+/// nobody here chose, which group to go back to.
+pub fn relaunch(exe: &Path, room: Option<String>) -> Result<()> {
     std::process::Command::new(exe)
         .arg("--updated")
+        .args(room.iter().flat_map(|room| [REJOIN, room]))
         .spawn()
-        .with_context(|| tr!("could not start {}", "не удалось запустить {}", "не вдалося запустити {}", exe.display()))?;
+        .with_context(|| tr!("could not start {}", "не удалось запустить {}", "не вдалося запустити {}", "nije moguće pokrenuti {}", exe.display()))?;
     Ok(())
 }
 
@@ -594,7 +605,7 @@ pub fn sign_release_file(path: &Path, version: &str) -> Result<PathBuf> {
     name.push(".sig");
     let out = path.with_file_name(name);
     std::fs::write(&out, format!("{signature}\n"))
-        .with_context(|| tr!("could not write {}", "не удалось записать {}", "не вдалося записати {}", out.display()))?;
+        .with_context(|| tr!("could not write {}", "не удалось записать {}", "не вдалося записати {}", "nije moguće upisati {}", out.display()))?;
     Ok(out)
 }
 

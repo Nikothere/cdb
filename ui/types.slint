@@ -42,6 +42,23 @@ export struct MessageRow {
     // app wrote itself.
     role: string,
     role-color: color,
+    // The line as it was written and the nickname's colour, which `body` is
+    // made from: Rust makes it again when something about the author changes.
+    raw: string,
+    nick-color: color,
+    // What the nickname turns into while the pointer is on it, and the whole
+    // line written that way. Only where the author has set one.
+    has-hidden: bool,
+    hidden-nick: string,
+    body-hidden: styled-text,
+    // A photo under the nickname: 0 - there is none, 1 - on its way, 2 -
+    // here, 3 - nobody had it. `photo-line` names it (see src/photos.rs), and
+    // the size is known before the photo is.
+    photo: image,
+    photo-line: string,
+    photo-state: int,
+    photo-width: int,
+    photo-height: int,
 }
 
 export struct PeerRow {

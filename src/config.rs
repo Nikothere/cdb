@@ -19,6 +19,12 @@ pub struct Config {
     /// nothing by itself: it is a label this client announces about itself,
     /// and a tag no build knows is drawn as no role at all.
     pub role: String,
+    /// What the nickname turns into while somebody points at it. Empty for
+    /// nothing.
+    pub hidden_nick: String,
+    /// What the root allows in each group, as last heard: the topic and the
+    /// signed policy (see `admin::Policy`), checked again when read.
+    pub group_policies: Vec<(String, String)>,
     pub overlay_opacity: f32,
     pub overlay_bg: u32,
     pub message_text_size: f32,
@@ -102,7 +108,7 @@ pub struct Config {
     /// Whether release candidates count as updates. Off by default: a
     /// pre-release is published to be tried deliberately.
     pub update_prerelease: bool,
-    /// The interface language: `en`, `ru` or `uk` (see `src/i18n.rs`).
+    /// The interface language: `en`, `ru`, `uk` or `sr` (see `src/i18n.rs`).
     pub language: String,
     /// The release whose "What's new" window has been closed (see
     /// `src/news.rs`). Empty until the first one is.
@@ -127,6 +133,8 @@ impl Default for Config {
             nickname: "Niko".into(),
             nick_color: 0x64b4ff,
             role: String::new(),
+            hidden_nick: String::new(),
+            group_policies: Vec::new(),
             overlay_opacity: 0.88,
             overlay_bg: 0x000000,
             message_text_size: 15.0,

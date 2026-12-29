@@ -125,20 +125,20 @@ pub fn add(path: &Path) -> Result<String> {
 
 fn add_to(path: &Path, dir: &Path) -> Result<String> {
     let Some(ext) = extension(path) else {
-        bail_tr!("only WAV, MP3, OGG and FLAC files can be used", "подходят только файлы WAV, MP3, OGG и FLAC", "підходять лише файли WAV, MP3, OGG та FLAC");
+        bail_tr!("only WAV, MP3, OGG and FLAC files can be used", "подходят только файлы WAV, MP3, OGG и FLAC", "підходять лише файли WAV, MP3, OGG та FLAC", "mogu se koristiti samo WAV, MP3, OGG i FLAC");
     };
     let size = std::fs::metadata(path)
-        .with_context(|| tr!("could not read {}", "не удалось прочитать {}", "не вдалося прочитати {}", path.display()))?
+        .with_context(|| tr!("could not read {}", "не удалось прочитать {}", "не вдалося прочитати {}", "nije moguće pročitati {}", path.display()))?
         .len();
     if size > MAX_FILE_BYTES {
-        bail_tr!("the file is larger than {} MB", "файл больше {} МБ", "файл більший за {} МБ", MAX_FILE_BYTES / 1024 / 1024);
+        bail_tr!("the file is larger than {} MB", "файл больше {} МБ", "файл більший за {} МБ", "datoteka je veća od {} MB", MAX_FILE_BYTES / 1024 / 1024);
     }
     let data = std::fs::read(path)
-        .with_context(|| tr!("could not read {}", "не удалось прочитать {}", "не вдалося прочитати {}", path.display()))?;
+        .with_context(|| tr!("could not read {}", "не удалось прочитать {}", "не вдалося прочитати {}", "nije moguće pročitati {}", path.display()))?;
     decode(&data, &ext)?;
 
     std::fs::create_dir_all(dir)
-        .with_context(|| tr!("could not write {}", "не удалось записать {}", "не вдалося записати {}", dir.display()))?;
+        .with_context(|| tr!("could not write {}", "не удалось записать {}", "не вдалося записати {}", "nije moguće upisati {}", dir.display()))?;
     // These would be read back as a path (see `user_file`).
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().replace(['/', '\\', ':'], "_");
     // Two different files may well share a name; neither replaces the other.
@@ -148,7 +148,7 @@ fn add_to(path: &Path, dir: &Path) -> Result<String> {
         .expect("an unused name");
     let target = dir.join(&name);
     std::fs::write(&target, &data)
-        .with_context(|| tr!("could not write {}", "не удалось записать {}", "не вдалося записати {}", target.display()))?;
+        .with_context(|| tr!("could not write {}", "не удалось записать {}", "не вдалося записати {}", "nije moguće upisati {}", target.display()))?;
     Ok(format!("{FILE_PREFIX}{name}"))
 }
 
@@ -165,7 +165,7 @@ fn user_file(id: &str, dir: &Path) -> Option<PathBuf> {
 pub fn remove(id: &str) -> Result<()> {
     if let Some(path) = user_file(id, &user_dir()) {
         std::fs::remove_file(&path)
-            .with_context(|| tr!("could not delete {}", "не удалось удалить {}", "не вдалося видалити {}", path.display()))?;
+            .with_context(|| tr!("could not delete {}", "не удалось удалить {}", "не вдалося видалити {}", "nije moguće obrisati {}", path.display()))?;
     }
     Ok(())
 }
@@ -183,14 +183,14 @@ fn load(id: &str) -> Result<Pcm> {
         return decode(sound.data, "wav");
     }
     let path = user_file(id, &user_dir())
-        .with_context(|| tr!("there is no such sound", "такого звука нет", "такого звуку немає"))?;
+        .with_context(|| tr!("there is no such sound", "такого звука нет", "такого звуку немає", "takav zvuk ne postoji"))?;
     let data = std::fs::read(&path)
-        .with_context(|| tr!("could not read {}", "не удалось прочитать {}", "не вдалося прочитати {}", path.display()))?;
+        .with_context(|| tr!("could not read {}", "не удалось прочитать {}", "не вдалося прочитати {}", "nije moguće pročitati {}", path.display()))?;
     decode(&data, &extension(&path).unwrap_or_default())
 }
 
 fn decode(data: &[u8], ext: &str) -> Result<Pcm> {
-    let unreadable = || tr!("this is not a sound that can be played", "этот файл не удалось распознать как звук", "цей файл не вдалося розпізнати як звук");
+    let unreadable = || tr!("this is not a sound that can be played", "этот файл не удалось распознать как звук", "цей файл не вдалося розпізнати як звук", "ovaj zvuk nije moguće pustiti");
     let stream = MediaSourceStream::new(Box::new(Cursor::new(data.to_vec())), Default::default());
     let mut hint = Hint::new();
     hint.with_extension(ext);
@@ -245,7 +245,7 @@ fn decode(data: &[u8], ext: &str) -> Result<Pcm> {
         }
     }
     if pcm.samples.is_empty() {
-        bail_tr!("this is not a sound that can be played", "этот файл не удалось распознать как звук", "цей файл не вдалося розпізнати як звук");
+        bail_tr!("this is not a sound that can be played", "этот файл не удалось распознать как звук", "цей файл не вдалося розпізнати як звук", "ovaj zvuk nije moguće pustiti");
     }
     Ok(pcm)
 }
@@ -388,7 +388,7 @@ mod output {
                 )
             };
             if started == 0 && let Some(report) = on_error {
-                report(tr!("Windows refused to play it", "Windows не смогла его воспроизвести", "Windows не змогла його відтворити"));
+                report(tr!("Windows refused to play it", "Windows не смогла его воспроизвести", "Windows не змогла його відтворити", "Windows je odbio da ga pusti"));
             }
         }
     }
@@ -460,7 +460,8 @@ mod output {
             self.fail(tr!(
                 "no working player was found - install pw-play, paplay or aplay",
                 "не найден рабочий проигрыватель: установите pw-play, paplay или aplay",
-                "не знайдено робочого програвача: встановіть pw-play, paplay або aplay"
+                "не знайдено робочого програвача: встановіть pw-play, paplay або aplay",
+                "nije pronađen plejer, instalirajte pw-play, paplay ili aplay"
             ));
         }
 

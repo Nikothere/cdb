@@ -4,6 +4,7 @@ import { SoundRow } from "types.slint";
 
 export component SettingsTab inherits ScrollView {
     in-out property <string> nickname;
+    in-out property <string> hidden-nick;
     in property <color> nick-color;
     in property <float> opacity-pct;
     in property <color> bg-color;
@@ -21,6 +22,7 @@ export component SettingsTab inherits ScrollView {
     property <bool> recording: false;
 
     callback nickname-edited(text: string);
+    callback hidden-nick-edited();
     callback nick-color-picked(c: color);
     callback opacity-changed(v: float);
     callback bg-color-picked(c: color);
@@ -90,15 +92,35 @@ export component SettingsTab inherits ScrollView {
         spacing: Metrics.gap-md;
         alignment: start;
 
-        // In every language at once: whoever needs this switch is the one
-        // who cannot read the current one.
         HorizontalLayout {
             spacing: Metrics.gap-sm;
+            Text { text: @tr("Hidden nickname:"); color: Palette.foreground; vertical-alignment: center; }
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: @tr("Not set");
+                text <=> root.hidden-nick;
+                edited => { root.hidden-nick-edited(); }
+            }
+        }
+        Text {
+            text: @tr("Your nickname turns into it while somebody points at it in the chat.");
+            font-size: 10.5px;
+            color: Palette.foreground.with-alpha(0.6);
+            wrap: word-wrap;
+        }
+
+        Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }
+
+        // In every language at once: whoever needs this switch is the one
+        // who cannot read the current one.
+        Text { text: "Language / Язык / Мова / Jezik:"; color: Palette.foreground; }
+        HorizontalLayout {
+            spacing: Metrics.gap-xs;
             alignment: start;
-            Text { text: "Language / Язык / Мова:"; color: Palette.foreground; vertical-alignment: center; }
             M3SegmentedItem { text: "English"; selected: root.language == "en"; clicked => { root.language-picked("en"); } }
             M3SegmentedItem { text: "Русский"; selected: root.language == "ru"; clicked => { root.language-picked("ru"); } }
             M3SegmentedItem { text: "Українська"; selected: root.language == "uk"; clicked => { root.language-picked("uk"); } }
+            M3SegmentedItem { text: "Srpski"; selected: root.language == "sr"; clicked => { root.language-picked("sr"); } }
         }
 
         Rectangle { height: 1px; background: Palette.border.with-alpha(0.3); }

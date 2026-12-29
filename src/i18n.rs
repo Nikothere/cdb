@@ -1,4 +1,4 @@
-//! The interface language: English, Russian or Ukrainian, switched in
+//! The interface language: English, Russian, Ukrainian or Serbian, switched in
 //! Settings while the app is running.
 //!
 //! Two halves. What is written in the `.slint` files goes through `@tr` and
@@ -17,6 +17,7 @@ pub enum Language {
     English,
     Russian,
     Ukrainian,
+    Serbian,
 }
 
 /// The selected language. Global because the network task and the updater
@@ -31,6 +32,7 @@ pub fn set_language(code: &str) {
     let language = match code {
         "ru" => Language::Russian,
         "uk" => Language::Ukrainian,
+        "sr" => Language::Serbian,
         _ => Language::English,
     };
     CURRENT.store(language as u8, Ordering::Relaxed);
@@ -40,6 +42,7 @@ pub fn current() -> Language {
     match CURRENT.load(Ordering::Relaxed) {
         n if n == Language::Russian as u8 => Language::Russian,
         n if n == Language::Ukrainian as u8 => Language::Ukrainian,
+        n if n == Language::Serbian as u8 => Language::Serbian,
         _ => Language::English,
     }
 }
@@ -50,17 +53,20 @@ pub fn language() -> &'static str {
         Language::English => ENGLISH,
         Language::Russian => "ru",
         Language::Ukrainian => "uk",
+        Language::Serbian => "sr",
     }
 }
 
 /// `format!` in the selected language: the English text, the Russian one,
-/// the Ukrainian one, then the arguments all of them use.
+/// the Ukrainian one, the Serbian one (in Latin script), then the arguments
+/// all of them use.
 macro_rules! tr {
-    ($en:literal, $ru:literal, $uk:literal $(, $($arg:tt)*)?) => {
+    ($en:literal, $ru:literal, $uk:literal, $sr:literal $(, $($arg:tt)*)?) => {
         match $crate::i18n::current() {
             $crate::i18n::Language::English => format!($en $(, $($arg)*)?),
             $crate::i18n::Language::Russian => format!($ru $(, $($arg)*)?),
             $crate::i18n::Language::Ukrainian => format!($uk $(, $($arg)*)?),
+            $crate::i18n::Language::Serbian => format!($sr $(, $($arg)*)?),
         }
     };
 }
@@ -72,8 +78,8 @@ macro_rules! bail_tr {
     };
 }
 
-/// The word form that goes with `n`: 1 минута, 2 минуты, 5 минут. Russian
-/// and Ukrainian choose it by the same rule.
+/// The word form that goes with `n`: 1 минута, 2 минуты, 5 минут. Russian,
+/// Ukrainian and Serbian choose it by the same rule.
 pub fn plural<'a>(n: u64, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
     match (n % 10, n % 100) {
         (_, 11..=14) => many,
@@ -125,6 +131,7 @@ mod tests {
         for po in [
             include_str!("../lang/ru/LC_MESSAGES/p2p-chat.po"),
             include_str!("../lang/uk/LC_MESSAGES/p2p-chat.po"),
+            include_str!("../lang/sr/LC_MESSAGES/p2p-chat.po"),
         ] {
             check_catalogue(po);
         }

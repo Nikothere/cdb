@@ -76,20 +76,80 @@ can go. On Linux the sound is handed to `pw-play`, `paplay` or `aplay`,
 whichever works first, instead of linking an audio library: a copy that
 updates itself must not start needing a library the machine does not have.
 
+## Photos
+
+A photo is pasted into the message box with Ctrl+V or picked with the button
+beside it, and is shown before it goes out. It is sent as a JPEG of our own, at
+most 1600 pixels a side, so nothing of the original file goes with it - where it
+was taken included.
+
+**Photos are off until the root allows them**, group by group, with a switch in
+CSAP. The permission is signed by the root (`admin::Policy`); every client keeps
+it and repeats it to whoever arrives later, and drops a photo sent without one.
+
+The chat carries only a line naming the photo, by its hash and size. The photo
+itself is fetched over a direct connection from its author, or from anybody else
+in the group who has it (`src/photos.rs`), and is kept in memory only. A client
+before 2.0 shows that line as text.
+
+## Hidden nickname
+
+The first thing in Settings. While somebody points at the nickname in the chat,
+it turns into the hidden one, and back when the pointer leaves. An administrator
+can change it, from the Admin panel or from CSAP.
+
 ## Language
 
-English, Russian or Ukrainian, switched at the top of Settings while the app is running.
+English, Russian, Ukrainian or Serbian (in Latin script), switched near the top of
+Settings while the app is running.
 Text in the `.slint` files goes through `@tr` and
 `lang/<code>/LC_MESSAGES/p2p-chat.po` (a test fails if a line is missing there);
 text written by Rust goes through `tr!` in `src/i18n.rs`, every version side by
 side. It is only what this client shows: nothing translated goes on the wire,
-so the languages, and versions 1.6 to 1.8, talk to each other as before.
+so the languages, and versions 1.6 to 2.0, talk to each other as before.
 
 ## What's new
 
 The first time a release is run, a window lists what it brought. The text is in
 `src/news.rs`; `Config::seen_news` remembers the release whose window was
 closed. For a new release, change `VERSION` there and the list with it.
+
+## Registering CSAP
+
+CSAP, the administration site, asks for its owner's Peer ID the first time it is
+opened, and calls that client directly (`src/link.rs`). The client puts up a
+window with a code to compare; a yes is signed with the client's own key. The
+window opens only in an administrator's client, or for a site the root has
+appointed, so strangers cannot raise it.
+
+## What an administrator can ask a client
+
+CSAP, the administration site in `../cdb-csap`, joins a group as a participant
+called SYSTEM. There is no server to tell it what happened before that, or how
+fast people hear each other, so it asks the clients (`src/ledger.rs`), over a
+direct connection rather than through the group. A client answers with:
+
+- how long recent messages of each participant took to reach it;
+- what it has heard in the current group since it joined: messages, arrivals
+  and departures, nicknames, administrative orders - up to 2000 of them, kept in
+  memory only and gone when the group is left or the app closed. A message an
+  administrator deleted is dropped from there too.
+
+Only the holder of a certificate the root signed for that very Peer ID is
+answered, and not after it was revoked. The entries are the originals with their
+authors' signatures, which CSAP checks again, so a client cannot invent any.
+
+A build without this refuses the connection and is otherwise unaffected: the
+gossip protocol, and its version, are the same.
+
+## Updating everybody
+
+The root can order every client in a group to update (`AdminAction::ForceUpdate`,
+a button in the root build of CSAP). The chat counts down ten seconds; then each
+client looks for a release where it always does, checks the root's signature on
+it, installs it and restarts into the same group, without asking. The order says
+only *when*: it names no file and no address. The root's own build ignores it,
+since a release would take its key's place, and so do clients before 2.0.
 
 ## Updating itself
 

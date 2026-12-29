@@ -3074,6 +3074,9 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
@@ -4646,7 +4649,7 @@ dependencies = [
 
 [[package]]
 name = "p2p-chat"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4654,6 +4657,7 @@ dependencies = [
  "data-encoding",
  "futures-lite",
  "global-hotkey",
+ "image",
  "iroh",
  "iroh-base",
  "iroh-gossip",

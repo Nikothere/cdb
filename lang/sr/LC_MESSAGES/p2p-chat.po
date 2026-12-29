@@ -1,0 +1,397 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: sr\n"
+
+msgid "Profile"
+msgstr "Profil"
+
+msgid "Nickname:"
+msgstr "Nadimak:"
+
+msgid "Nickname color:"
+msgstr "Boja nadimka:"
+
+msgid "Note: OOC messages are always shown in blue."
+msgstr "Napomena: OOC poruke su uvek plave."
+
+msgid "Markdown: -# small text, $$big text$$, *italic*, **bold**, __underline__, ~~strikethrough~~, `code`"
+msgstr "Markdown: -# sitan tekst, $$krupan tekst$$, *kurziv*, **podebljano**, __podvučeno__, ~~precrtano~~, `kod`"
+
+msgid "Appearance"
+msgstr "Izgled"
+
+msgid "Window opacity:"
+msgstr "Neprozirnost prozora:"
+
+msgid "Background color:"
+msgstr "Boja pozadine:"
+
+msgid "Message text size:"
+msgstr "Veličina teksta poruka:"
+
+msgid "Hide timestamps (only for you):"
+msgstr "Sakrij vreme (samo kod vas):"
+
+msgid "Dark theme:"
+msgstr "Tamna tema:"
+
+msgid "Always on top:"
+msgstr "Uvek na vrhu:"
+
+msgid "X11 overlay mode (restart to apply):"
+msgstr "X11 režim preklapanja (posle ponovnog pokretanja):"
+
+msgid "Wayland has no 'keep above other windows' protocol, so the switch above does nothing for a native Wayland window. X11 overlay mode runs the window through XWayland, where staying on top - and the system-wide hotkey - actually work. Turn it off only if you prefer a native Wayland window; then set it up yourself in System Settings > Window Management > Window Rules, matching window class 'p2p-chat' with the property 'Keep above other windows'. Either way, a game in true fullscreen covers everything while it is the active window - use windowed or borderless mode for an overlay."
+msgstr "Wayland nema način da prozor drži iznad ostalih, pa prekidač iznad ne utiče na običan Wayland prozor. X11 režim preklapanja pokreće prozor kroz XWayland, gde rade i „Uvek na vrhu” i globalna prečica. Isključite ga samo ako vam treba običan Wayland prozor; tada pravilo podesite sami: podešavanja sistema > upravljanje prozorima > pravila prozora, klasa 'p2p-chat', svojstvo „Drži iznad ostalih prozora”. U svakom slučaju, igra u pravom režimu celog ekrana prekriva sve dok je aktivna: za preklapanje koristite režim u prozoru ili bez ivica."
+
+msgid "Identity (Peer ID)"
+msgstr "Identitet (Peer ID)"
+
+msgid "My Peer ID:"
+msgstr "Moj Peer ID:"
+
+msgid "Copy ID"
+msgstr "Kopiraj ID"
+
+msgid "Change Peer ID (custom seed or hex key, 1/minute):"
+msgstr "Promena Peer ID-ja (tekst ili hex ključ, jednom u minutu):"
+
+msgid "Any text seed..."
+msgstr "Bilo koji tekst..."
+
+msgid "Apply"
+msgstr "Primeni"
+
+msgid "Random"
+msgstr "Nasumično"
+
+msgid "Keybind"
+msgstr "Prečica"
+
+msgid "Global hotkey: jumps to this window and starts typing a message, even while another app (e.g. your browser) is focused."
+msgstr "Globalna prečica: otvara ovaj prozor i spremna je za kucanje poruke, čak i kad je aktivna druga aplikacija (na primer pregledač)."
+
+msgid "Press the keys you want..."
+msgstr "Pritisnite željene tastere..."
+
+msgid "No bind set - click to record"
+msgstr "Prečica nije zadata, kliknite da je snimite"
+
+msgid "Cancel"
+msgstr "Otkaži"
+
+msgid "Record"
+msgstr "Snimi"
+
+msgid "Clear"
+msgstr "Obriši"
+
+msgid "On KDE the bind is registered with the desktop's own shortcut service, so it works while any application is focused - it also shows up in System Settings > Shortcuts as 'CDB Chat'. On GNOME it becomes a custom shortcut of the same name in Settings > Keyboard, which also starts the app if it isn't running. Elsewhere the app grabs the key itself (Windows, X11); inside any other Wayland session that only fires while an X11 window is focused, so there bind a desktop shortcut to 'p2p-chat --focus' instead - it raises this window, and starts the app if it isn't running."
+msgstr "U KDE-u se prečica registruje u sistemskoj službi prečica, pa radi iz svake aplikacije; vidi se i u podešavanjima sistema pod imenom „CDB Chat”. U GNOME-u postaje prilagođena prečica istog imena u podešavanjima tastature i pokreće aplikaciju ako nije pokrenuta. Na drugim sistemima aplikacija sama presreće taster (Windows, X11). U ostalim Wayland sesijama to radi samo dok je aktivan X11 prozor, pa tamo dodelite sistemsku prečicu komandi 'p2p-chat --focus': ona podiže ovaj prozor, a pokreće aplikaciju ako nije pokrenuta."
+
+msgid "Updates"
+msgstr "Ažuriranja"
+
+msgid "Checking..."
+msgstr "Proveravamo..."
+
+msgid "Check now"
+msgstr "Proveri sada"
+
+msgid "Copy link"
+msgstr "Kopiraj vezu"
+
+msgid "Restart now"
+msgstr "Pokreni ponovo"
+
+msgid "Check for updates at startup:"
+msgstr "Proveravaj ažuriranja pri pokretanju:"
+
+msgid "Install them without asking:"
+msgstr "Instaliraj bez pitanja:"
+
+msgid "Offer release candidates:"
+msgstr "Nudi probne verzije:"
+
+msgid "Updates come from the project's GitHub releases, and only a build signed with the root key is ever installed - the signature is checked against the key compiled into this copy, so a file served from anywhere else, by any account, is either the root's or refused. The running file is replaced in place; nothing is replaced until the download has been checked, and the new build runs from the next start. A copy installed somewhere read-only (a /nix/store path, /usr/bin) cannot replace itself: use 'Copy link' and install it by hand."
+msgstr "Ažuriranja stižu sa GitHub stranice projekta i instalira se samo verzija koju je potpisao root: potpis se proverava ključem ugrađenim u ovu kopiju, pa se tuđa datoteka odbija ma odakle došla. Datoteka programa se menja na istom mestu, tek pošto je preuzimanje provereno, a nova verzija radi od sledećeg pokretanja. Kopija u fascikli bez prava upisa (/nix/store, /usr/bin) ne može sebe da zameni: iskoristite „Kopiraj vezu” i instalirajte je ručno."
+
+msgid "Groups"
+msgstr "Grupe"
+
+msgid "Chat"
+msgstr "Čet"
+
+msgid "Settings"
+msgstr "Podešavanja"
+
+msgid "Logs"
+msgstr "Dnevnik"
+
+msgid "You"
+msgstr "Vi"
+
+msgid "You start in no group at all, and can only chat inside one. Create a group below, join one from your list, or paste someone's invite code further down. Star a group to keep a tab for it under the main tabs."
+msgstr "Na početku niste ni u jednoj grupi, a pisati možete samo u grupi. Napravite grupu ispod, uđite u neku sa spiska ili nalepite nečiji kod pozivnice. Označite grupu zvezdicom da njena kartica stoji ispod glavnih."
+
+msgid "New group name..."
+msgstr "Naziv nove grupe..."
+
+msgid "Add"
+msgstr "Dodaj"
+
+msgid "No groups yet."
+msgstr "Još nema grupa."
+
+msgid "Join"
+msgstr "Uđi"
+
+msgid "Leave"
+msgstr "Izađi"
+
+msgid "Invite"
+msgstr "Pozivnica"
+
+msgid "Copy Invite Ticket"
+msgstr "Kopiraj kod pozivnice"
+
+msgid "Join a group to get its invite code."
+msgstr "Uđite u grupu da dobijete njen kod pozivnice."
+
+msgid "Join via invite ticket or Peer ID:"
+msgstr "Ulazak preko koda pozivnice ili Peer ID-ja:"
+
+msgid "p2pchat:... or NodeId"
+msgstr "p2pchat:... ili Peer ID"
+
+msgid "Connect"
+msgstr "Poveži se"
+
+msgid "Participants"
+msgstr "Učesnici"
+
+msgid "Send to chat"
+msgstr "Pošalji u čet"
+
+msgid "Copy"
+msgstr "Kopiraj"
+
+msgid "What this client has done and been told, newest first. Send a line with ↗ (or the right-click menu) and the whole group sees it in the code font, behind a green tick."
+msgstr "Šta je ovaj klijent radio i šta mu je javljeno, najnovije prvo. Pošaljite red pomoću ↗ (ili menija na desni klik) i cela grupa će ga videti u fontu za kod, uz zelenu kvačicu."
+
+msgid "Nothing logged yet."
+msgstr "Dnevnik je prazan."
+
+msgid "Reply"
+msgstr "Odgovori"
+
+msgid "Mark author"
+msgstr "Označi autora"
+
+msgid "Remove mark"
+msgstr "Ukloni oznaku"
+
+msgid "Admin panel"
+msgstr "Administratorski panel"
+
+msgid "Delete message"
+msgstr "Obriši poruku"
+
+msgid "Change nickname..."
+msgstr "Promeni nadimak..."
+
+msgid "Role"
+msgstr "Uloga"
+
+msgid "No role"
+msgstr "Bez uloge"
+
+msgid "Nickname colour"
+msgstr "Boja nadimka"
+
+msgid "Timeout"
+msgstr "Tajm-aut"
+
+msgid "Remove timeout..."
+msgstr "Skini tajm-aut..."
+
+msgid "Make administrator"
+msgstr "Postavi za administratora"
+
+msgid "Remove administrator..."
+msgstr "Razreši administratora..."
+
+msgid "↓  New message mentioning you"
+msgstr "↓  Nova poruka u kojoj ste pomenuti"
+
+msgid "↓  New messages"
+msgstr "↓  Nove poruke"
+
+msgid "Click here to start typing"
+msgstr "Kliknite ovde da pišete"
+
+msgid "Join a group in the Groups tab to start chatting"
+msgstr "Uđite u grupu na kartici „Grupe” da biste pisali"
+
+msgid "Send"
+msgstr "Pošalji"
+
+msgid "Red"
+msgstr "Crvena"
+
+msgid "Orange"
+msgstr "Narandžasta"
+
+msgid "Yellow"
+msgstr "Žuta"
+
+msgid "Green"
+msgstr "Zelena"
+
+msgid "Teal"
+msgstr "Plavozelena"
+
+msgid "Cyan"
+msgstr "Tirkizna"
+
+msgid "Blue"
+msgstr "Plava"
+
+msgid "Indigo"
+msgstr "Indigo"
+
+msgid "Purple"
+msgstr "Ljubičasta"
+
+msgid "Pink"
+msgstr "Roze"
+
+msgid "Brown"
+msgstr "Braon"
+
+msgid "Grey"
+msgstr "Siva"
+
+msgid "1 minute"
+msgstr "1 minut"
+
+msgid "5 minutes"
+msgstr "5 minuta"
+
+msgid "30 minutes"
+msgstr "30 minuta"
+
+msgid "1 hour"
+msgstr "1 sat"
+
+msgid "5 hours"
+msgstr "5 sati"
+
+msgid "24 hours"
+msgstr "24 sata"
+
+msgid "Until lifted"
+msgstr "Dok se ne skine"
+
+msgid "1 day"
+msgstr "1 dan"
+
+msgid "7 days"
+msgstr "7 dana"
+
+msgid "30 days"
+msgstr "30 dana"
+
+msgid "Until revoked"
+msgstr "Do opoziva"
+
+msgid "This build: {}"
+msgstr "Ova verzija: {}"
+
+msgid "Install {}"
+msgstr "Instaliraj {}"
+
+msgid "{} is in place - restart to run it."
+msgstr "{} je instalirana, pokrenite aplikaciju ponovo."
+
+msgid "Group: {}  ·  Participants: {}"
+msgstr "Grupa: {}  ·  Učesnika: {}"
+
+msgid "Group: {}"
+msgstr "Grupa: {}"
+
+msgid "Replying to {}: {}"
+msgstr "Odgovor za {}: {}"
+
+msgid "Ping sounds"
+msgstr "Zvuk pominjanja"
+
+msgid "Play a sound when somebody is pinged:"
+msgstr "Zvuk kad nekoga pomenu:"
+
+msgid "Only when it is me:"
+msgstr "Samo kad pomenu mene:"
+
+msgid "Volume:"
+msgstr "Jačina:"
+
+msgid "Test"
+msgstr "Isprobaj"
+
+msgid "Add a sound..."
+msgstr "Dodaj zvuk..."
+
+msgid "Choosing a file..."
+msgstr "Izaberite datoteku..."
+
+msgid "Delete"
+msgstr "Obriši"
+
+msgid "WAV, MP3, OGG or FLAC, up to 20 MB; the first 10 seconds are played. Your own messages make no sound."
+msgstr "WAV, MP3, OGG ili FLAC do 20 MB, pušta se prvih 10 sekundi. Vaše poruke nemaju zvuk."
+
+msgid "What's new in {}"
+msgstr "Šta je novo u {}"
+
+msgid "Got it"
+msgstr "U redu"
+
+msgid "Hidden nickname:"
+msgstr "Skriveni nadimak:"
+
+msgid "Not set"
+msgstr "Nije zadat"
+
+msgid "Your nickname turns into it while somebody points at it in the chat."
+msgstr "U njega se pretvara vaš nadimak kad neko u četu dođe pokazivačem na njega."
+
+msgid "Change hidden nickname..."
+msgstr "Promeni skriveni nadimak..."
+
+msgid "Loading the photo..."
+msgstr "Učitavamo fotografiju..."
+
+msgid "Show the photo"
+msgstr "Prikaži fotografiju"
+
+msgid "Send a photo"
+msgstr "Pošalji fotografiju"
+
+msgid "Send photo"
+msgstr "Pošalji fotografiju"
+
+msgid "Close"
+msgstr "Zatvori"
+
+msgid "Save..."
+msgstr "Sačuvaj..."
+
+msgid "Register CSAP?"
+msgstr "Registrovati CSAP?"
+
+msgid "No"
+msgstr "Ne"
+
+msgid "Yes, it is mine"
+msgstr "Da, moj je"

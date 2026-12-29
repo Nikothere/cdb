@@ -17,6 +17,7 @@ component ChatRow inherits Rectangle {
     // that takes the mark off again. Both act on the author of this row.
     callback mark-author(c: color);
     callback clear-mark();
+    callback photo-clicked();
     // Admin panel. Only ever reachable in the build that holds the admin key
     // (see src/admin.rs): `is-admin` comes from Rust, and a client that sets
     // it for itself still has nothing it can sign an order with.
@@ -30,6 +31,7 @@ component ChatRow inherits Rectangle {
     in property <[RoleChoice]> role-choices;
     callback admin-delete();
     callback admin-rename();
+    callback admin-hidden-nick();
     callback admin-set-role(role: string);
     callback admin-recolor(c: color);
     callback admin-timeout(seconds: int);
@@ -53,8 +55,20 @@ component ChatRow inherits Rectangle {
     // Height the quote line takes above the body, zero when there is none.
     property <length> quote-height: root.has-quote ? quote.height : 0px;
 
+    // While the pointer is on the nickname the line is drawn with the hidden
+    // one. A finger has no pointer to rest, so there a tap turns it over.
+    property <bool> nick-turned;
+    property <bool> show-hidden: root.msg.has-hidden && (nick-area.has-hover || root.nick-turned);
+
+    property <bool> has-photo: root.msg.photo-state != 0;
+    // How much smaller than itself the photo is drawn, to fit the row.
+    property <float> photo-scale: !root.has-photo ? 1 : min(1, min(
+        min(root.text-width, 300px) / (max(1, root.msg.photo-width) * 1px),
+        160px / (max(1, root.msg.photo-height) * 1px)));
+    property <length> photo-space: root.has-photo ? photo.height + Metrics.gap-xs : 0px;
+
     width: root.available-width;
-    height: root.quote-height + body.height + 2 * Metrics.gap-xs;
+    height: root.quote-height + body.height + root.photo-space + 2 * Metrics.gap-xs;
     // A line that pings the user is tinted, so it is not lost in a wall of
     // text that scrolled past while they were looking elsewhere; an alert is
     // tinted red for the same reason, and wins over a ping. A marked author
@@ -84,6 +98,7 @@ component ChatRow inherits Rectangle {
             }
             MenuItem {
                 title: @tr("Copy");
+                enabled: !root.has-photo;
                 activated => { root.copy(); }
             }
             MenuSeparator { }
@@ -119,6 +134,11 @@ component ChatRow inherits Rectangle {
                     title: @tr("Change nickname...");
                     enabled: root.msg.author-id != "";
                     activated => { root.admin-rename(); }
+                }
+                MenuItem {
+                    title: @tr("Change hidden nickname...");
+                    enabled: root.msg.author-id != "";
+                    activated => { root.admin-hidden-nick(); }
                 }
                 // Any administrator may hand a role out, not only the
                 // root: it is a label on a nickname, and nothing in the
@@ -258,11 +278,74 @@ component ChatRow inherits Rectangle {
             x: root.gutter;
             y: Metrics.gap-xs + root.quote-height;
             width: root.text-width;
-            text: root.msg.body;
+            text: root.show-hidden ? root.msg.body-hidden : root.msg.body;
             default-color: Palette.foreground;
             default-font-size: root.msg.font-size;
             vertical-alignment: top;
             selectable: true;
+        }
+
+        // Where the nickname is. As wide as the wider of the two while it is
+        // turned over, or a short one would flicker under the pointer.
+        nick-area := TouchArea {
+            x: root.gutter;
+            y: Metrics.gap-xs + root.quote-height;
+            width: min(root.text-width, max(nick-size.preferred-width,
+                root.show-hidden ? hidden-size.preferred-width : 0px));
+            height: nick-size.preferred-height;
+            enabled: root.msg.has-hidden;
+            clicked => { root.nick-turned = !root.nick-turned; }
+            changed has-hover => {
+                if (!self.has-hover) {
+                    root.nick-turned = false;
+                }
+            }
+        }
+        nick-size := Text {
+            visible: false;
+            text: root.msg.author + ":";
+            font-size: root.msg.font-size;
+        }
+        hidden-size := Text {
+            visible: false;
+            text: root.msg.hidden-nick + ":";
+            font-size: root.msg.font-size;
+        }
+
+        photo := Rectangle {
+            x: root.gutter;
+            y: body.y + body.height + Metrics.gap-xs / 2;
+            visible: root.has-photo;
+            width: max(120px, root.msg.photo-width * 1px * root.photo-scale);
+            height: max(28px, root.msg.photo-height * 1px * root.photo-scale);
+            border-radius: Metrics.radius-sm;
+            clip: true;
+            background: root.msg.photo-state == 2 ? transparent : Palette.border.with-alpha(0.2);
+
+            Image {
+                width: root.msg.photo-width * 1px * root.photo-scale;
+                height: root.msg.photo-height * 1px * root.photo-scale;
+                x: 0px;
+                y: 0px;
+                source: root.msg.photo;
+                image-fit: contain;
+            }
+            if root.msg.photo-state == 1 || root.msg.photo-state == 3: Text {
+                width: parent.width - 2 * Metrics.gap-sm;
+                height: 100%;
+                text: root.msg.photo-state == 1 ? @tr("Loading the photo...") : @tr("Show the photo");
+                color: Palette.foreground.with-alpha(0.65);
+                font-size: 11px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+            TouchArea {
+                enabled: root.msg.photo-state >= 2;
+                mouse-cursor: pointer;
+                clicked => { root.photo-clicked(); }
+            }
         }
     }
 }
@@ -300,8 +383,18 @@ export component ChatTab inherits VerticalLayout {
     in property <[string]> mention-candidates;
     in-out property <int> mention-index;
 
+    // Whether the root allows photos in this group; there is no button for
+    // them until it does.
+    in property <bool> photos-allowed;
+    // One is being picked or shrunk.
+    in property <bool> photo-busy;
+
     callback send-message();
     callback toggle-ooc();
+    callback attach-photo();
+    // Ctrl+V: says whether it was a picture and has been dealt with.
+    callback paste-photo() -> bool;
+    callback photo-clicked(line: string);
     callback copy-message(text: string);
     // Put a colour on everything an author writes, or take it off again.
     // Kept in Rust (AppState::author_marks), which is what re-tints the lines
@@ -313,6 +406,7 @@ export component ChatTab inherits VerticalLayout {
     // two that need something typed first open the dialog in app.slint.
     callback admin-delete(mid: string);
     callback admin-rename(author-id: string, author: string);
+    callback admin-hidden-nick(author-id: string, author: string);
     callback admin-set-role(author-id: string, author: string, role: string);
     callback admin-recolor(author-id: string, author: string, c: color);
     callback admin-timeout(author-id: string, author: string, seconds: int);
@@ -461,12 +555,18 @@ export component ChatTab inherits VerticalLayout {
                 clear-mark => {
                     root.unmark-author(msg-row.author);
                 }
+                photo-clicked => {
+                    root.photo-clicked(msg-row.photo-line);
+                }
                 is-admin: root.is-admin;
                 admin-delete => {
                     root.admin-delete(msg-row.mid);
                 }
                 admin-rename => {
                     root.admin-rename(msg-row.author-id, msg-row.author);
+                }
+                admin-hidden-nick => {
+                    root.admin-hidden-nick(msg-row.author-id, msg-row.author);
                 }
                 role-choices: root.role-choices;
                 admin-set-role(r) => {
@@ -615,6 +715,32 @@ export component ChatTab inherits VerticalLayout {
             }
         }
 
+        if root.photos-allowed && root.in-group: Rectangle {
+            width: 28px;
+            height: 28px;
+            y: (parent.height - self.height) / 2;
+            border-radius: Metrics.radius-sm;
+            background: attach.has-hover ? Palette.border.with-alpha(0.25) : transparent;
+            opacity: root.photo-busy ? 0.4 : 1;
+            accessible-role: button;
+            accessible-label: @tr("Send a photo");
+
+            // A picture frame with a hill and a sun in it.
+            Path {
+                width: 18px;
+                height: 16px;
+                viewbox-width: 18;
+                viewbox-height: 16;
+                stroke: Palette.foreground.with-alpha(0.8);
+                stroke-width: 1.4px;
+                commands: "M 2 1 H 16 A 1 1 0 0 1 17 2 V 14 A 1 1 0 0 1 16 15 H 2 A 1 1 0 0 1 1 14 V 2 A 1 1 0 0 1 2 1 Z M 1 12 L 6 7 L 10 11 L 12 9 L 17 13 M 11 5 A 1.2 1.2 0 1 0 13.4 5 A 1.2 1.2 0 1 0 11 5";
+            }
+            attach := TouchArea {
+                enabled: !root.photo-busy;
+                clicked => { root.attach-photo(); }
+            }
+        }
+
         input := LineEdit {
             horizontal-stretch: 1;
             enabled: root.in-group;
@@ -629,6 +755,9 @@ export component ChatTab inherits VerticalLayout {
             // list's: taking them here is what stops Enter from sending a
             // half-typed "@nik" and Tab from walking the focus away.
             key-pressed(event) => {
+                if (event.modifiers.control && event.text == "v" && root.paste-photo()) {
+                    return EventResult.accept;
+                }
                 if (!root.mention-open) {
                     return EventResult.reject;
                 }

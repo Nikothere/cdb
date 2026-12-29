@@ -7,59 +7,53 @@
 
 /// The release the list below is about. The config keeps the last one whose
 /// window was closed (`Config::seen_news`).
-pub const VERSION: &str = "1.8";
+pub const VERSION: &str = "2.0";
 
 /// Each entry: what it is, then a sentence or two about it.
 pub fn entries() -> Vec<(String, String)> {
     vec![
         (
-            tr!("Colour emoji", "Цветные смайлики", "Кольорові смайлики"),
+            tr!("Photos", "Фото", "Фото", "Fotografije"),
             tr!(
-                "Emoji that used to be drawn as grey outlines are in colour now.",
-                "Смайлики, которые рисовались серым контуром, теперь цветные.",
-                "Смайлики, які малювалися сірим контуром, тепер кольорові."
+                "Paste one with Ctrl+V, or pick a file with the button beside the message box. The button is \
+                 there once the root administrator has allowed photos in the group.",
+                "Вставьте фото через Ctrl+V или выберите файл кнопкой рядом с полем ввода. Кнопка появляется, \
+                 когда главный администратор разрешит фото в группе.",
+                "Вставте фото через Ctrl+V або виберіть файл кнопкою біля поля введення. Кнопка з'являється, \
+                 коли головний адміністратор дозволить фото в групі.",
+                "Nalepite je pomoću Ctrl+V ili izaberite datoteku dugmetom pored polja za poruku. Dugme se \
+                 pojavljuje kad glavni administrator dozvoli fotografije u grupi."
             ),
         ),
         (
+            tr!("Hidden nickname", "Скрытый ник", "Прихований нік", "Skriveni nadimak"),
             tr!(
-                "Ctrl+C and Ctrl+V in any layout",
-                "Ctrl+C и Ctrl+V в любой раскладке",
-                "Ctrl+C і Ctrl+V у будь-якій розкладці"
-            ),
-            tr!(
-                "Copy, paste, cut and the rest work with a Russian or Ukrainian layout on.",
-                "Копирование, вставка и вырезание работают и в русской, и в украинской раскладке.",
-                "Копіювання, вставлення й вирізання працюють і в українській, і в російській розкладці."
+                "Set at the top of Settings. Your nickname turns into it while somebody points at it.",
+                "Задаётся в самом верху настроек. Ваш ник меняется на него, пока на ник наведён курсор.",
+                "Задається на самому верху налаштувань. Ваш нік змінюється на нього, поки на нік наведено курсор.",
+                "Podešava se na samom vrhu podešavanja. Vaš nadimak se pretvara u njega dok je pokazivač na njemu."
             ),
         ),
         (
-            tr!("Ukrainian", "Украинский язык", "Українська мова"),
+            tr!("Serbian", "Сербский язык", "Сербська мова", "Srpski jezik"),
             tr!(
-                "The language is chosen at the top of Settings.",
+                "The language is chosen near the top of Settings.",
                 "Язык выбирается вверху настроек.",
-                "Мова вибирається вгорі налаштувань."
+                "Мова вибирається вгорі налаштувань.",
+                "Jezik se bira pri vrhu podešavanja."
             ),
         ),
         (
-            tr!("Pings", "Звук упоминаний", "Звук згадок"),
+            tr!("Updates for everybody", "Обновление для всех", "Оновлення для всіх", "Ažuriranje za sve"),
             tr!(
-                "The sound now plays only when you are the one pinged. To hear everybody's, \
-                 turn off \"Only when it is me\" in Settings.",
-                "Звук теперь играет, только когда упоминают вас. Чтобы слышать все упоминания, \
-                 выключите в настройках «Только когда упоминают меня».",
-                "Звук тепер грає, лише коли згадують вас. Щоб чути всі згадки, вимкніть у \
-                 налаштуваннях «Лише коли згадують мене»."
-            ),
-        ),
-        (
-            tr!("Keybind", "Сочетание клавиш", "Сполучення клавіш"),
-            tr!(
-                "On GNOME it works from any window. Recording one no longer depends on the \
-                 keyboard layout.",
-                "В GNOME оно работает из любого окна. Запись сочетания больше не зависит от \
-                 раскладки.",
-                "У GNOME воно працює з будь-якого вікна. Запис сполучення більше не залежить \
-                 від розкладки."
+                "The root administrator can now have everybody updated at once. The chat counts down ten \
+                 seconds first, and the app comes back to the same group.",
+                "Главный администратор теперь может обновить всех сразу. Сначала в чате идёт отсчёт десяти \
+                 секунд, а после обновления вы вернётесь в ту же группу.",
+                "Головний адміністратор тепер може оновити всіх одразу. Спершу в чаті йде відлік десяти \
+                 секунд, а після оновлення ви повернетеся до тієї самої групи.",
+                "Glavni administrator sada može da ažurira sve odjednom. U četu prvo ide odbrojavanje od deset \
+                 sekundi, a posle ažuriranja se vraćate u istu grupu."
             ),
         ),
     ]

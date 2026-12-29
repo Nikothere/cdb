@@ -2,6 +2,7 @@
 //! (`net::Profile`/`net::PeerVisual`) and `slint::Color`.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 
 pub fn u32_to_color(v: u32) -> slint::Color {
     slint::Color::from(slint::RgbaColor::<u8> {
@@ -23,6 +24,10 @@ pub fn color_to_u32(c: slint::Color) -> u32 {
 /// handed out by whoever copied it, so closing it right away left nothing to
 /// paste unless a clipboard manager had been quick enough to take it over.
 pub fn copy_to_clipboard(text: &str) {
+    with_clipboard(|clipboard| clipboard.set_text(text));
+}
+
+fn with_clipboard<T>(work: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>) -> Option<T> {
     thread_local! {
         static CLIPBOARD: RefCell<Option<arboard::Clipboard>> = const { RefCell::new(None) };
     }
@@ -30,11 +35,38 @@ pub fn copy_to_clipboard(text: &str) {
         if clipboard.is_none() {
             *clipboard = arboard::Clipboard::new().ok();
         }
-        if let Some(open) = clipboard && open.set_text(text).is_err() {
-            // Opened afresh the next time.
-            *clipboard = None;
+        match work(clipboard.as_mut()?) {
+            Ok(done) => Some(done),
+            // Simply not there; the connection is fine.
+            Err(arboard::Error::ContentNotAvailable) => None,
+            Err(_) => {
+                // Opened afresh the next time.
+                *clipboard = None;
+                None
+            }
         }
-    });
+    })
+}
+
+/// A picture on the clipboard: a file copied in a file manager, or pixels.
+pub enum Picture {
+    File(PathBuf),
+    Pixels { width: usize, height: usize, rgba: Vec<u8> },
+}
+
+/// The picture on the clipboard, if that is what is on it. Programs that copy
+/// text often put a picture of it there as well, and then the text is meant.
+pub fn clipboard_picture() -> Option<Picture> {
+    let files = with_clipboard(|clipboard| clipboard.get().file_list()).unwrap_or_default();
+    if let [file] = files.as_slice() {
+        let extension = file.extension()?.to_str()?.to_lowercase();
+        return crate::picture::EXTENSIONS.contains(&extension.as_str()).then(|| Picture::File(file.clone()));
+    }
+    if with_clipboard(|clipboard| clipboard.get_text()).is_some_and(|text| !text.trim().is_empty()) {
+        return None;
+    }
+    let image = with_clipboard(|clipboard| clipboard.get_image())?;
+    Some(Picture::Pixels { width: image.width, height: image.height, rgba: image.bytes.into_owned() })
 }
 
 pub fn hex(v: u32) -> String {

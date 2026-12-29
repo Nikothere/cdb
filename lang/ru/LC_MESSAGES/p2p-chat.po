@@ -356,3 +356,42 @@ msgstr "Что нового в {}"
 
 msgid "Got it"
 msgstr "Понятно"
+
+msgid "Hidden nickname:"
+msgstr "Скрытый ник:"
+
+msgid "Not set"
+msgstr "Не задан"
+
+msgid "Your nickname turns into it while somebody points at it in the chat."
+msgstr "На него меняется ваш ник, когда на ник в чате наводят курсор."
+
+msgid "Change hidden nickname..."
+msgstr "Сменить скрытый ник..."
+
+msgid "Loading the photo..."
+msgstr "Загружаем фото..."
+
+msgid "Show the photo"
+msgstr "Показать фото"
+
+msgid "Send a photo"
+msgstr "Отправить фото"
+
+msgid "Send photo"
+msgstr "Отправить фото"
+
+msgid "Close"
+msgstr "Закрыть"
+
+msgid "Save..."
+msgstr "Сохранить..."
+
+msgid "Register CSAP?"
+msgstr "Зарегистрировать CSAP?"
+
+msgid "No"
+msgstr "Нет"
+
+msgid "Yes, it is mine"
+msgstr "Да, это мой"
