@@ -401,3 +401,30 @@ msgstr "Druga boja..."
 
 msgid "Choose"
 msgstr "Izaberi"
+
+msgid "Create thread"
+msgstr "Napravi nit"
+
+msgid "Open thread"
+msgstr "Otvori nit"
+
+msgid "Back to the chat"
+msgstr "Nazad u čet"
+
+msgid "Thread: {}"
+msgstr "Nit: {}"
+
+msgid "Write in the thread"
+msgstr "Pišite u niti"
+
+msgid "Wallpaper:"
+msgstr "Pozadina:"
+
+msgid "Choose a picture..."
+msgstr "Izaberi sliku..."
+
+msgid "Remove"
+msgstr "Ukloni"
+
+msgid "Wallpaper brightness:"
+msgstr "Osvetljenost pozadine:"

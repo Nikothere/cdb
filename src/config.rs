@@ -27,6 +27,10 @@ pub struct Config {
     pub group_policies: Vec<(String, String)>,
     pub overlay_opacity: f32,
     pub overlay_bg: u32,
+    /// How much of the wallpaper shows through what is laid over it, from 0
+    /// to 1. The picture itself is a file beside this one (see
+    /// `src/wallpaper.rs`).
+    pub wallpaper_visibility: f32,
     pub message_text_size: f32,
     pub hide_timestamps: bool,
     pub always_on_top: bool,
@@ -137,6 +141,7 @@ impl Default for Config {
             group_policies: Vec::new(),
             overlay_opacity: 0.88,
             overlay_bg: 0x000000,
+            wallpaper_visibility: 0.3,
             message_text_size: 15.0,
             hide_timestamps: false,
             always_on_top: true,

@@ -7,31 +7,34 @@
 
 /// The release the list below is about. The config keeps the last one whose
 /// window was closed (`Config::seen_news`).
-pub const VERSION: &str = "2.1";
+pub const VERSION: &str = "2.2";
 
 /// Each entry: what it is, then a sentence or two about it.
 pub fn entries() -> Vec<(String, String)> {
     vec![
         (
-            tr!("Any colour you like", "Любой цвет", "Будь-який колір", "Bilo koja boja"),
+            tr!("Threads", "Ветки", "Гілки", "Niti"),
             tr!(
-                "\"Custom colour...\" under the ready-made ones in Settings opens a palette, with the colour's \
-                 HEX code at the bottom. The code can be typed in as well.",
-                "Кнопка «Свой цвет...» под готовыми цветами в настройках открывает палитру. Внизу стоит HEX-код \
-                 цвета, его можно и вписать.",
-                "Кнопка «Свій колір...» під готовими кольорами в налаштуваннях відкриває палітру. Унизу стоїть \
-                 HEX-код кольору, його можна й вписати.",
-                "Dugme „Druga boja...” ispod gotovih boja u podešavanjima otvara paletu. Na dnu je HEX kod boje, \
-                 koji možete i da upišete."
+                "Right-click a message and choose \"Create thread\" to talk about it apart from the chat. A thread is \
+                 deleted by itself after 5 hours. Those who have not updated see its messages in the chat, with a tag \
+                 in front.",
+                "Правая кнопка по сообщению, «Создать ветку» - и его можно обсудить отдельно от чата. Через 5 часов \
+                 ветка удаляется сама. Кто не обновился, увидит её сообщения в общем чате, с меткой в начале.",
+                "Права кнопка на повідомленні, «Створити гілку» - і його можна обговорити окремо від чату. Через \
+                 5 годин гілка видаляється сама. Хто не оновився, побачить її повідомлення в загальному чаті, \
+                 з позначкою на початку.",
+                "Desni klik na poruku, „Napravi nit”, i o njoj možete da pričate odvojeno od četa. Nit se sama briše \
+                 posle 5 sati. Ko nije ažurirao aplikaciju, vidi njene poruke u četu, sa oznakom na početku."
             ),
         ),
         (
-            tr!("Replies are mentions", "Ответы как упоминания", "Відповіді як згадки", "Odgovori kao pominjanja"),
+            tr!("Wallpaper", "Обои", "Шпалери", "Pozadina"),
             tr!(
-                "When somebody replies to you, the line is highlighted and the ping sound plays, with no \"@\" needed.",
-                "Когда вам отвечают, строка подсвечивается и играет звук упоминания, писать «@» не нужно.",
-                "Коли вам відповідають, рядок підсвічується і грає звук згадки, писати «@» не потрібно.",
-                "Kad vam neko odgovori, red se ističe i čuje se zvuk pominjanja, bez „@”."
+                "Settings, Appearance: any picture of yours behind the window, as bright as you like. Only you see it.",
+                "Настройки, «Внешний вид»: любая ваша картинка на фоне окна, яркость настраивается. Видите её только вы.",
+                "Налаштування, «Вигляд»: будь-яка ваша картинка на тлі вікна, яскравість налаштовується. \
+                 Бачите її лише ви.",
+                "Podešavanja, „Izgled”: bilo koja vaša slika u pozadini prozora, osvetljenost se podešava. Vidite je samo vi."
             ),
         ),
     ]

@@ -401,3 +401,30 @@ msgstr "Свій колір..."
 
 msgid "Choose"
 msgstr "Вибрати"
+
+msgid "Create thread"
+msgstr "Створити гілку"
+
+msgid "Open thread"
+msgstr "Відкрити гілку"
+
+msgid "Back to the chat"
+msgstr "Назад до чату"
+
+msgid "Thread: {}"
+msgstr "Гілка: {}"
+
+msgid "Write in the thread"
+msgstr "Напишіть у гілку"
+
+msgid "Wallpaper:"
+msgstr "Шпалери:"
+
+msgid "Choose a picture..."
+msgstr "Вибрати картинку..."
+
+msgid "Remove"
+msgstr "Прибрати"
+
+msgid "Wallpaper brightness:"
+msgstr "Яскравість шпалер:"

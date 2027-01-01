@@ -19,6 +19,7 @@ component ChatRow inherits Rectangle {
     callback mark-custom();
     callback clear-mark();
     callback photo-clicked();
+    callback open-thread();
     // Admin panel. Only ever reachable in the build that holds the admin key
     // (see src/admin.rs): `is-admin` comes from Rust, and a client that sets
     // it for itself still has nothing it can sign an order with.
@@ -68,9 +69,11 @@ component ChatRow inherits Rectangle {
         min(root.text-width, 300px) / (max(1, root.msg.photo-width) * 1px),
         160px / (max(1, root.msg.photo-height) * 1px)));
     property <length> photo-space: root.has-photo ? photo.height + Metrics.gap-xs : 0px;
+    property <bool> has-thread: root.msg.thread != "";
+    property <length> thread-space: root.has-thread ? thread.height + Metrics.gap-xs : 0px;
 
     width: root.available-width;
-    height: root.quote-height + body.height + root.photo-space + 2 * Metrics.gap-xs;
+    height: root.quote-height + body.height + root.photo-space + root.thread-space + 2 * Metrics.gap-xs;
     // A line that pings the user is tinted, so it is not lost in a wall of
     // text that scrolled past while they were looking elsewhere; an alert is
     // tinted red for the same reason, and wins over a ping. A marked author
@@ -102,6 +105,11 @@ component ChatRow inherits Rectangle {
                 title: @tr("Copy");
                 enabled: !root.has-photo;
                 activated => { root.copy(); }
+            }
+            MenuItem {
+                title: root.has-thread ? @tr("Open thread") : @tr("Create thread");
+                enabled: root.has-thread || root.msg.can-thread;
+                activated => { root.open-thread(); }
             }
             MenuSeparator { }
             // A sub-menu rather than a flat list of colours: picking one is a
@@ -357,6 +365,53 @@ component ChatRow inherits Rectangle {
                 clicked => { root.photo-clicked(); }
             }
         }
+
+        // The way into the thread that hangs on this message.
+        thread := Rectangle {
+            x: root.gutter;
+            y: body.y + body.height + root.photo-space + Metrics.gap-xs / 2;
+            visible: root.has-thread;
+            width: min(root.text-width, 18px + thread-text.preferred-width + 2 * Metrics.gap-sm);
+            height: 22px;
+
+            // Down from the message and across to the thread.
+            Path {
+                x: 4px;
+                y: 0px;
+                width: 11px;
+                height: 11px;
+                viewbox-width: 11;
+                viewbox-height: 11;
+                stroke: Palette.foreground.with-alpha(0.35);
+                stroke-width: 1.5px;
+                commands: "M 1 0 V 6 Q 1 10 5 10 H 11";
+            }
+            Rectangle {
+                x: 18px;
+                width: parent.width - self.x;
+                border-radius: Metrics.radius-sm;
+                background: (root.msg.thread-pinged ? AppPalette.ping : Palette.accent-background)
+                    .with-alpha(thread-area.has-hover ? 0.42 : 0.24);
+                animate background { duration: 100ms; }
+
+                thread-text := Text {
+                    x: Metrics.gap-sm;
+                    width: parent.width - 2 * Metrics.gap-sm;
+                    height: 100%;
+                    text: (root.msg.thread-unread ? "● " : "") + root.msg.thread-label + "  ›";
+                    color: root.msg.thread-pinged ? AppPalette.ping : Palette.foreground;
+                    font-size: 11px;
+                    font-weight: root.msg.thread-unread ? 700 : 500;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                thread-area := TouchArea {
+                    enabled: root.has-thread;
+                    mouse-cursor: pointer;
+                    clicked => { root.open-thread(); }
+                }
+            }
+        }
     }
 }
 
@@ -392,6 +447,18 @@ export component ChatTab inherits VerticalLayout {
     // AppState::update_mention_suggestions). Empty means nothing is offered.
     in property <[string]> mention-candidates;
     in-out property <int> mention-index;
+
+    // A thread takes the place of the chat while it is open (see
+    // src/threads.rs): `messages` is then what was said in it.
+    in property <bool> thread-open;
+    in property <string> thread-title;
+    // How long it has left.
+    in property <string> thread-info;
+    // What was said in the chat in the meantime: 0 - nothing, 1 - something,
+    // 2 - something to the user.
+    in-out property <int> chat-missed;
+    callback open-thread(root: string);
+    callback close-thread();
 
     // Whether the root allows photos in this group; there is no button for
     // them until it does.
@@ -488,6 +555,25 @@ export component ChatTab inherits VerticalLayout {
         }
     }
 
+    // Where the chat was scrolled to when a thread was opened over it.
+    property <length> saved-y;
+    property <bool> saved-at-bottom;
+    public function save-scroll() {
+        root.saved-y = list.content-y;
+        root.saved-at-bottom = root.at-bottom;
+    }
+    public function restore-scroll() {
+        root.caught-up();
+        if (root.saved-at-bottom) {
+            list.scroll-to-bottom();
+        } else {
+            list.content-y = root.saved-y;
+            root.unread-below = root.chat-missed > 0;
+            root.unread-mention = root.chat-missed > 1;
+        }
+        root.chat-missed = 0;
+    }
+
     // What the user does themselves - sending a line, clearing the chat -
     // always brings the newest line into view.
     public function pin-bottom() {
@@ -510,14 +596,73 @@ export component ChatTab inherits VerticalLayout {
     // Puts a worked-out line (a mention completed, see
     // AppState::apply_mention) in the box, with the cursor at `cursor`.
     public function set-input(text: string, cursor: int) {
+        root.replace-input(text, cursor);
+        input.focus();
+    }
+
+    public function replace-input(text: string, cursor: int) {
         root.message-input = text;
         input.set-selection-offsets(cursor, cursor);
-        input.focus();
     }
 
     public function cancel-reply() {
         root.reply-author = "";
         root.reply-text = "";
+    }
+
+    if root.thread-open: Rectangle {
+        height: 32px;
+        background: Palette.alternate-background.with-alpha(0.7);
+
+        HorizontalLayout {
+            padding-left: Metrics.gap-sm;
+            padding-right: Metrics.gap-sm;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: Metrics.gap-sm;
+
+            Rectangle {
+                horizontal-stretch: 0;
+                width: back-text.preferred-width + 2 * Metrics.gap-sm;
+                border-radius: Metrics.radius-pill;
+                background: root.chat-missed > 1
+                    ? AppPalette.ping.with-alpha(back.has-hover ? 0.5 : 0.3)
+                    : Palette.border.with-alpha(back.has-hover ? 0.3 : 0.15);
+                accessible-role: button;
+                accessible-label: @tr("Back to the chat");
+
+                back-text := Text {
+                    x: Metrics.gap-sm;
+                    height: 100%;
+                    text: "‹ " + @tr("Chat") + (root.chat-missed > 0 ? " ●" : "");
+                    color: Palette.foreground;
+                    font-size: 11.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                back := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.close-thread(); }
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: @tr("Thread: {}", root.thread-title);
+                color: Palette.foreground;
+                font-size: 12px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                horizontal-stretch: 0;
+                text: root.thread-info;
+                color: Palette.foreground.with-alpha(0.65);
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
     }
 
     list := ScrollView {
@@ -538,7 +683,7 @@ export component ChatTab inherits VerticalLayout {
             width: list.visible-width;
             padding: Metrics.gap-sm;
             alignment: start;
-            Text {
+            if !root.thread-open: Text {
                 width: list.visible-width - 2 * Metrics.gap-sm;
                 // Participants are only a number worth showing once there is
                 // a group to have them in.
@@ -573,6 +718,9 @@ export component ChatTab inherits VerticalLayout {
                 }
                 photo-clicked => {
                     root.photo-clicked(msg-row.photo-line);
+                }
+                open-thread => {
+                    root.open-thread(msg-row.thread != "" ? msg-row.thread : msg-row.mid);
                 }
                 is-admin: root.is-admin;
                 admin-delete => {
@@ -764,7 +912,7 @@ export component ChatTab inherits VerticalLayout {
             horizontal-stretch: 1;
             enabled: root.in-group;
             placeholder-text: root.in-group
-                ? @tr("Click here to start typing")
+                ? (root.thread-open ? @tr("Write in the thread") : @tr("Click here to start typing"))
                 : @tr("Join a group in the Groups tab to start chatting");
             text <=> root.message-input;
             accepted => { root.send-message(); }
@@ -778,6 +926,10 @@ export component ChatTab inherits VerticalLayout {
                     return EventResult.accept;
                 }
                 if (!root.mention-open) {
+                    if (event.text == Key.Escape && root.thread-open) {
+                        root.close-thread();
+                        return EventResult.accept;
+                    }
                     return EventResult.reject;
                 }
                 if (event.text == Key.UpArrow) {

@@ -59,6 +59,19 @@ export struct MessageRow {
     photo-state: int,
     photo-width: int,
     photo-height: int,
+    // The group the line was said in.
+    room: string,
+    // Whether a thread can hang on it: not on what the app wrote itself, nor
+    // on what is in a thread already.
+    can-thread: bool,
+    // The thread this line leads to, by the id of the message it hangs on, and
+    // what is written about it under the line (see src/threads.rs). Empty
+    // where there is none.
+    thread: string,
+    thread-label: string,
+    // Something was said there since it was last opened, and said to the user.
+    thread-unread: bool,
+    thread-pinged: bool,
 }
 
 export struct PeerRow {

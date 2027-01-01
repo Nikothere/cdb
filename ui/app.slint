@@ -63,6 +63,24 @@ export component AppWindow inherits Window {
         }
     }
 
+    // --- threads (see src/threads.rs) ---
+    in-out property <bool> thread-open: false;
+    in-out property <string> thread-title;
+    in-out property <string> thread-info;
+    in-out property <int> chat-missed: 0;
+    callback open-thread(root: string);
+    callback close-thread();
+
+    // --- the picture behind the window (see src/wallpaper.rs) ---
+    in-out property <bool> has-wallpaper: false;
+    in-out property <image> wallpaper;
+    in-out property <float> wallpaper-visibility: 0.3;
+    in-out property <bool> wallpaper-busy: false;
+    in-out property <string> wallpaper-status;
+    callback wallpaper-choose();
+    callback wallpaper-remove();
+    callback wallpaper-visibility-changed(v: float);
+
     // --- photos (see src/photos.rs) ---
     in-out property <bool> photos-allowed: false;
     in-out property <bool> photo-busy: false;
@@ -281,10 +299,22 @@ export component AppWindow inherits Window {
         chat-tab.pin-bottom();
     }
 
+    // Around a thread being shown in place of the chat.
+    public function chat-save-scroll() {
+        chat-tab.save-scroll();
+    }
+    public function chat-restore-scroll() {
+        chat-tab.restore-scroll();
+    }
+
     // Called from Rust once a picked name has been worked into the line
     // being typed (see AppState::apply_mention).
     public function set-chat-input(text: string, cursor: int) {
         chat-tab.set-input(text, cursor);
+    }
+    // The same without taking the keyboard.
+    public function replace-chat-input(text: string, cursor: int) {
+        chat-tab.replace-input(text, cursor);
     }
 
     // Called from Rust when the user's global hotkey fires, even if some
@@ -322,13 +352,30 @@ export component AppWindow inherits Window {
         // Base overlay tint: the user's chosen background color at the
         // chosen opacity, independent of the Material surface underneath,
         // so the "see-through overlay" look from the original app survives.
-        background: root.overlay-bg.with-alpha(root.overlay-opacity);
+        background: root.has-wallpaper ? transparent : root.overlay-bg.with-alpha(root.overlay-opacity);
+    }
+
+    // The wallpaper lies on the background colour, which shows where the
+    // picture is see-through, and is as see-through itself as the window is.
+    if root.has-wallpaper: Rectangle {
+        width: 100%;
+        height: 100%;
+        opacity: root.overlay-opacity;
+        background: root.overlay-bg;
+        clip: true;
+
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.wallpaper;
+            image-fit: cover;
+        }
     }
 
     Rectangle {
         width: 100%;
         height: 100%;
-        background: Palette.background.with-alpha(0.72);
+        background: Palette.background.with-alpha(root.has-wallpaper ? 1 - root.wallpaper-visibility : 0.72);
     }
 
     VerticalLayout {
@@ -489,6 +536,12 @@ export component AppWindow inherits Window {
                 attach-photo => { root.attach-photo(); }
                 paste-photo => { return root.paste-photo(); }
                 photo-clicked(line) => { root.photo-clicked(line); }
+                thread-open: root.thread-open;
+                thread-title: root.thread-title;
+                thread-info: root.thread-info;
+                chat-missed <=> root.chat-missed;
+                open-thread(id) => { root.open-thread(id); }
+                close-thread => { root.close-thread(); }
                 role-choices: root.role-choices;
                 admin-set-role(id, a, r) => { root.admin-set-role(id, a, r); }
                 admin-recolor(id, a, c) => { root.admin-recolor(id, a, c); }
@@ -546,6 +599,13 @@ export component AppWindow inherits Window {
                 opacity-changed(v) => { root.opacity-changed(v); }
                 bg-color-picked(c) => { root.bg-color-picked(c); }
                 nick-color-custom => { root.choose-color("nick", root.nick-color, "", ""); }
+                has-wallpaper: root.has-wallpaper;
+                wallpaper-visibility: root.wallpaper-visibility;
+                wallpaper-busy: root.wallpaper-busy;
+                wallpaper-status: root.wallpaper-status;
+                wallpaper-choose => { root.wallpaper-choose(); }
+                wallpaper-remove => { root.wallpaper-remove(); }
+                wallpaper-visibility-changed(v) => { root.wallpaper-visibility-changed(v); }
                 bg-color-custom => { root.choose-color("background", root.overlay-bg, "", ""); }
                 text-size-changed(v) => { root.text-size-changed(v); }
                 hide-timestamps-toggled(v) => { root.hide-timestamps-toggled(v); }

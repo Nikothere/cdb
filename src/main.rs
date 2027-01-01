@@ -16,7 +16,9 @@ mod photos;
 mod picture;
 mod shortcuts;
 mod sound;
+mod threads;
 mod update;
+mod wallpaper;
 #[cfg(test)]
 mod netcheck;
 mod winfocus;
@@ -76,6 +78,10 @@ const PHOTO_NONE: i32 = 0;
 const PHOTO_LOADING: i32 = 1;
 const PHOTO_SHOWN: i32 = 2;
 const PHOTO_MISSING: i32 = 3;
+
+/// How often threads are checked for being over, and the time each has left is
+/// written anew.
+const THREAD_TICK: Duration = Duration::from_secs(20);
 
 /// Which tab the Logs one is, counting from the Chat tab at zero (see the
 /// tab bar in ui/app.slint). Only an administrator has it.
@@ -229,9 +235,40 @@ enum Viewed {
     Sent(PhotoRef, Option<Arc<Vec<u8>>>),
 }
 
+/// A conversation under one message (see `src/threads.rs`).
+struct Thread {
+    /// The id of that message.
+    root: String,
+    /// The group it is in.
+    room: String,
+    /// "Nickname: what they said", cut short.
+    title: String,
+    /// When its first message came, in Unix milliseconds. Of no meaning while
+    /// `count` is zero: a thread somebody has only opened is not one yet, and
+    /// nobody else knows of it.
+    started: i64,
+    count: usize,
+    /// What its view shows: the message it hangs on, if this client has it,
+    /// and then what was said.
+    rows: Rc<VecModel<MessageRow>>,
+    /// Something was said there since it was last looked at...
+    unread: bool,
+    /// ...to this user.
+    pinged: bool,
+    /// What was being typed there when it was closed.
+    draft: String,
+}
+
 struct AppState {
     ui: AppWindow,
     messages: Rc<VecModel<MessageRow>>,
+    threads: Vec<Thread>,
+    /// The thread the Chat tab shows instead of the group's chat, by its root.
+    open_thread: Option<String>,
+    /// What was being typed in the group's chat when a thread was opened.
+    chat_draft: String,
+    /// Runs while there are threads (see `tick_threads`).
+    thread_timer: slint::Timer,
     peers_model: Rc<VecModel<PeerRow>>,
     groups_model: Rc<VecModel<GroupRow>>,
     /// The starred subset of `groups_model`, which is what the chat-tab strip
@@ -401,6 +438,7 @@ impl AppState {
             group_policies: self.group_policies.clone(),
             overlay_opacity: self.ui.get_overlay_opacity(),
             overlay_bg: color_to_u32(self.ui.get_overlay_bg()),
+            wallpaper_visibility: self.ui.get_wallpaper_visibility(),
             message_text_size: self.ui.get_message_text_size(),
             hide_timestamps: self.ui.get_hide_timestamps(),
             always_on_top: self.ui.get_always_on_top_setting(),
@@ -443,9 +481,20 @@ impl AppState {
     /// A system line the user is meant to act on, in red: it says why
     /// something they tried did not happen.
     fn push_alert(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        self.log(LogKind::Warn, &text);
-        self.push_row(&tr!("System", "Система", "Система", "Sistem"), ALERT_COLOR, "", &text, true, "", "");
+        self.push_here(ALERT_COLOR, &text.into());
+    }
+
+    /// A system line that answers what the user has just done, so it has to
+    /// be where they are looking: in the open thread too, if there is one.
+    fn push_here(&mut self, color: u32, text: &str) {
+        self.log(if color == ALERT_COLOR { LogKind::Warn } else { LogKind::Info }, text);
+        let system = tr!("System", "Система", "Система", "Sistem");
+        if let Some(at) = self.open_thread_index()
+            && let Some((row, _)) = self.make_row(&system, color, "", text, true, "", "")
+        {
+            self.add_row(Some(at), row);
+        }
+        self.push_row(&system, color, "", text, true, "", "");
     }
 
     /// Writes one line into the Logs tab.
@@ -493,7 +542,7 @@ impl AppState {
             net::MAX_MESSAGE_CHARS,
         );
         let line = markdown::encode_log(&entry);
-        if !self.send_line(line) {
+        if !self.send_line(line, false) {
             return;
         }
         // Looked up again rather than kept from above: a refusal would have
@@ -528,6 +577,10 @@ impl AppState {
     /// the UI: the room label, whether the message box is open, and which row
     /// in the Groups tab is the current one.
     fn set_room(&mut self, room: Option<String>) {
+        if self.room != room {
+            // Nothing can be said in a thread of a group one is not in.
+            self.show_view(None);
+        }
         self.room = room;
         match &self.room {
             Some(room) => {
@@ -598,8 +651,8 @@ impl AppState {
     /// added or removed: a row carries the colour as a value (the list is
     /// what the UI draws from), so the rows already in it have to be told.
     fn restyle_marked_rows(&mut self) {
-        for index in 0..self.messages.row_count() {
-            let Some(mut row) = self.messages.row_data(index) else { continue };
+        for (rows, index) in self.all_rows() {
+            let Some(mut row) = rows.row_data(index) else { continue };
             let mark = self.author_mark(&row.author.to_string(), row.is_system);
             let marked = mark.is_some();
             let mark_color = u32_to_color(mark.unwrap_or_default());
@@ -610,11 +663,20 @@ impl AppState {
             }
             row.marked = marked;
             row.mark_color = mark_color;
-            self.messages.set_row_data(index, row);
+            rows.set_row_data(index, row);
         }
     }
 
-    /// Appends one line to the chat.
+    /// Every line on this client's screen or a click away from it: the chat's
+    /// and every thread's.
+    fn all_rows(&self) -> Vec<(Rc<VecModel<MessageRow>>, usize)> {
+        std::iter::once(&self.messages)
+            .chain(self.threads.iter().map(|thread| &thread.rows))
+            .flat_map(|rows| (0..rows.row_count()).map(|index| (rows.clone(), index)))
+            .collect()
+    }
+
+    /// Appends one line to the group's chat.
     ///
     /// `author_id` and `mid` are what the Admin panel acts on - the author's
     /// node id and the message's own id - and are empty on a line the app
@@ -631,11 +693,32 @@ impl AppState {
         author_id: &str,
         mid: &str,
     ) -> Ping {
+        match self.make_row(author, nick_color, role, text, is_system, author_id, mid) {
+            Some((row, ping)) => {
+                self.add_row(None, row);
+                ping
+            }
+            None => Ping::Nobody,
+        }
+    }
+
+    /// The line [`AppState::push_row`] appends, and whom it pings. `None` for
+    /// one that is not to be shown.
+    fn make_row(
+        &self,
+        author: &str,
+        nick_color: u32,
+        role: &str,
+        text: &str,
+        is_system: bool,
+        author_id: &str,
+        mid: &str,
+    ) -> Option<(MessageRow, Ping)> {
         // A line longer than anyone is allowed to type is not shown at all.
         // The limit is refused at the message box on the way out, so this
         // only ever catches a peer who worked around it on their side.
         if !is_system && markdown::typed_char_count(text) > net::MAX_MESSAGE_CHARS {
-            return Ping::Nobody;
+            return None;
         }
         // A reply arrives as one line with the quoted message in front of it;
         // the quote is drawn separately, so only the body is rendered here -
@@ -713,18 +796,45 @@ impl AppState {
             mark_color: u32_to_color(mark.unwrap_or_default()),
             role: role.map(|role| role.tag).unwrap_or_default().into(),
             role_color: u32_to_color(role.map(|role| role.color).unwrap_or_default()),
+            room: self.room.clone().unwrap_or_default().into(),
+            can_thread: !is_system && threads::is_root(mid),
+            thread: "".into(),
+            thread_label: "".into(),
+            thread_unread: false,
+            thread_pinged: false,
         };
-        // Taken before the row lands, while the list still has the layout the
-        // reader is looking at: someone who scrolled up to read something is
-        // left where they are instead of being dragged down to the new line.
-        self.ui.invoke_chat_note_incoming(line.mentions_me);
-        let row = self.with_hidden_nick(row);
-        self.messages.push(row);
-        while self.messages.row_count() > MAX_HISTORY {
-            self.messages.remove(0);
+        Some((self.with_hidden_nick(row), ping))
+    }
+
+    /// Puts a line at the end of the group's chat, or of a thread.
+    fn add_row(&mut self, thread: Option<usize>, row: MessageRow) {
+        let open = self.open_thread_index();
+        let shown = thread == open;
+        let rows = match thread {
+            Some(at) => self.threads[at].rows.clone(),
+            None => self.messages.clone(),
+        };
+        if shown {
+            // Taken before the row lands, while the list still has the layout
+            // the reader is looking at: someone who scrolled up to read
+            // something is left where they are instead of being dragged down to
+            // the new line.
+            self.ui.invoke_chat_note_incoming(row.mentions_me);
+        } else if thread.is_none() {
+            // Said on the way back to the chat, which a thread is covering.
+            if row.mentions_me {
+                self.ui.set_chat_missed(2);
+            } else if !row.is_system {
+                self.ui.set_chat_missed(self.ui.get_chat_missed().max(1));
+            }
         }
-        self.queue_scroll();
-        ping
+        rows.push(row);
+        while rows.row_count() > MAX_HISTORY {
+            rows.remove(0);
+        }
+        if shown {
+            self.queue_scroll();
+        }
     }
 
     /// The row with what its author's nickname turns into under the pointer,
@@ -751,10 +861,10 @@ impl AppState {
     /// Brings the lines `author_id` has already written up to date with their
     /// hidden nickname.
     fn refresh_hidden_nick(&self, author_id: &str) {
-        for index in 0..self.messages.row_count() {
-            let Some(row) = self.messages.row_data(index) else { continue };
+        for (rows, index) in self.all_rows() {
+            let Some(row) = rows.row_data(index) else { continue };
             if row.author_id == author_id && !row.is_system {
-                self.messages.set_row_data(index, self.with_hidden_nick(row));
+                rows.set_row_data(index, self.with_hidden_nick(row));
             }
         }
     }
@@ -795,12 +905,8 @@ impl AppState {
             return;
         }
         let title = tr!("Choose a photo", "Выберите фото", "Виберіть фото", "Izaberite fotografiju");
-        let filter = tr!("Pictures", "Картинки", "Картинки", "Slike");
         self.prepare_photo(move || {
-            // Upper case too: the filter is matched exactly on Linux.
-            let extensions: Vec<String> =
-                picture::EXTENSIONS.iter().flat_map(|ext| [ext.to_string(), ext.to_uppercase()]).collect();
-            let path = rfd::FileDialog::new().set_title(title).add_filter(filter, &extensions).pick_file()?;
+            let path = pick_picture(title)?;
             Some(picture::read_file(&path).and_then(|bytes| picture::prepare_file(&bytes)))
         });
     }
@@ -856,7 +962,7 @@ impl AppState {
         let line = PhotoRef { hash: photos::hash(&photo.bytes), width: photo.width, height: photo.height };
         // Before the line: somebody quick may ask for it straight away.
         let _ = self.cmd_tx.send(NetCommand::OfferPhoto { bytes: photo.bytes });
-        self.send_line(line.encode());
+        self.send_line(line.encode(), self.open_thread.is_some());
         let _ = self.cmd_tx.send(NetCommand::FetchPhoto { photo: line });
     }
 
@@ -870,8 +976,8 @@ impl AppState {
     fn photo_clicked(&mut self, line: &str) {
         let Some(photo) = PhotoRef::parse(line) else { return };
         let mut shown = slint::Image::default();
-        for index in 0..self.messages.row_count() {
-            let Some(mut row) = self.messages.row_data(index) else { continue };
+        for (rows, index) in self.all_rows() {
+            let Some(mut row) = rows.row_data(index) else { continue };
             if row.photo_line != line {
                 continue;
             }
@@ -879,7 +985,7 @@ impl AppState {
                 shown = row.photo.clone();
             } else {
                 row.photo_state = PHOTO_LOADING;
-                self.messages.set_row_data(index, row);
+                rows.set_row_data(index, row);
             }
         }
         if shown.size().width > 0 {
@@ -916,8 +1022,8 @@ impl AppState {
                 let image = pixels.map(slint::Image::from_rgba8);
                 let mut shown = 0;
                 // Newest first, so that it is the old ones that are let go.
-                for index in (0..state.messages.row_count()).rev() {
-                    let Some(mut row) = state.messages.row_data(index) else { continue };
+                for (rows, index) in state.all_rows().into_iter().rev() {
+                    let Some(mut row) = rows.row_data(index) else { continue };
                     if row.photo_state == PHOTO_NONE {
                         continue;
                     }
@@ -935,7 +1041,7 @@ impl AppState {
                         }
                     }
                     if had != (row.photo_state == PHOTO_SHOWN) || ours {
-                        state.messages.set_row_data(index, row);
+                        rows.set_row_data(index, row);
                     }
                 }
                 state.queue_scroll();
@@ -1041,6 +1147,7 @@ impl AppState {
         self.countdown = Some(FORCED_UPDATE_SECONDS);
         // The window is about to go, so it says so wherever the user is.
         self.ui.set_active_tab(0);
+        self.show_view(None);
         self.ui.invoke_chat_pin_bottom();
         self.push_alert(Self::countdown_text(FORCED_UPDATE_SECONDS));
         self.countdown_timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
@@ -1197,6 +1304,7 @@ impl AppState {
         if self.room.is_none() {
             self.ui.set_room(tr!("none", "нет", "немає", "nema").into());
         }
+        self.tick_threads();
         self.ui.set_hotkey_status(self.binds.status().message().into());
         self.ui.set_sound_status("".into());
         if !self.ui.get_update_busy() {
@@ -1469,15 +1577,19 @@ impl AppState {
                     self.set_peers(peers);
                 }
                 NetEvent::MessageReceived { author, author_id, mid, text, visual } => {
-                    let ping = self.push_row(
-                        &author,
-                        visual.nick_color,
-                        &visual.role,
-                        &text,
-                        false,
-                        &author_id,
-                        &mid,
-                    );
+                    let (tag, line) = threads::split(&text);
+                    let ping = match tag {
+                        Some(tag) => self.thread_heard(tag, &author, visual, line, &author_id, &mid),
+                        None => self.push_row(
+                            &author,
+                            visual.nick_color,
+                            &visual.role,
+                            line,
+                            false,
+                            &author_id,
+                            &mid,
+                        ),
+                    };
                     self.sound_ping(ping);
                 }
                 NetEvent::RoomSwitched { room, invite_ticket } => {
@@ -2249,25 +2361,383 @@ impl AppState {
         self.update_progress(&tr!("Copied: {link}", "Скопировано: {link}", "Скопійовано: {link}", "Kopirano: {link}"));
     }
 
-    /// Takes one message out of the chat, wherever it is in the history.
-    /// Says whether there was one to take out: a client that never received
+    /// Takes one message out of the chat, wherever it is in the history, or out
+    /// of the thread it was said in. Its own thread goes with it. Says whether there was one to take out: a client that never received
     /// the line has nothing to delete and nothing to report.
     fn delete_message(&mut self, mid: &str) -> bool {
         if mid.is_empty() {
             return false;
         }
-        let found = (0..self.messages.row_count()).find(|index| {
-            self.messages
-                .row_data(*index)
-                .is_some_and(|row| row.mid == mid)
-        });
-        match found {
-            Some(index) => {
-                self.messages.remove(index);
-                true
-            }
-            None => false,
+        // Somebody who came later may have the thread and not the message.
+        let mut deleted = self.thread_index(mid).is_some();
+        self.drop_thread(mid);
+        let is_it = |rows: &VecModel<MessageRow>| rows.iter().position(|row| row.mid == mid);
+        if let Some(index) = is_it(&self.messages) {
+            self.messages.remove(index);
+            deleted = true;
         }
+        for at in 0..self.threads.len() {
+            let Some(index) = is_it(&self.threads[at].rows) else { continue };
+            self.threads[at].rows.remove(index);
+            self.threads[at].count = self.threads[at].count.saturating_sub(1);
+            deleted = true;
+            if self.threads[at].count > 0 {
+                self.show_thread_state(at);
+                continue;
+            }
+            // Nothing is left of it. Whoever has it open may still go on.
+            let root = self.threads[at].root.clone();
+            self.detach_thread(&root);
+            if self.open_thread.as_deref() == Some(&root) {
+                self.show_thread_state(at);
+            } else {
+                self.threads.remove(at);
+            }
+            break;
+        }
+        deleted
+    }
+
+    // ---------------------------------------------------------------
+    // Threads (see src/threads.rs)
+    // ---------------------------------------------------------------
+
+    fn thread_index(&self, root: &str) -> Option<usize> {
+        self.threads.iter().position(|thread| thread.root == root)
+    }
+
+    fn open_thread_index(&self) -> Option<usize> {
+        self.thread_index(self.open_thread.as_deref()?)
+    }
+
+    /// Shows a thread in place of the group's chat, or the chat again. What
+    /// was being typed stays where it was typed.
+    fn show_view(&mut self, root: Option<String>) {
+        if self.open_thread == root {
+            return;
+        }
+        let typed = self.ui.get_message_input().to_string();
+        match self.open_thread_index() {
+            Some(at) => {
+                self.threads[at].draft = typed;
+                // Opened, and nothing was said: there is no thread.
+                if self.threads[at].count == 0 {
+                    self.threads.remove(at);
+                }
+            }
+            None if self.open_thread.is_none() => {
+                self.chat_draft = typed;
+                self.ui.invoke_chat_save_scroll();
+            }
+            None => {}
+        }
+        self.close_mention_suggestions();
+        self.clear_reply();
+        // A photo picked for one place is not for the other.
+        if matches!(self.viewed, Some(Viewed::Outgoing(_))) {
+            self.close_viewer();
+        }
+
+        self.open_thread = root;
+        let draft = match self.open_thread_index() {
+            Some(at) => {
+                let thread = &mut self.threads[at];
+                thread.unread = false;
+                thread.pinged = false;
+                self.ui.set_messages(slint::ModelRc::from(thread.rows.clone()));
+                self.ui.set_thread_title(thread.title.clone().into());
+                self.ui.set_chat_missed(0);
+                self.ui.set_thread_open(true);
+                let draft = std::mem::take(&mut thread.draft);
+                self.show_thread_state(at);
+                self.ui.invoke_chat_pin_bottom();
+                self.queue_scroll();
+                draft
+            }
+            None => {
+                self.open_thread = None;
+                self.ui.set_messages(slint::ModelRc::from(self.messages.clone()));
+                self.ui.set_thread_open(false);
+                let ui = self.ui.clone_strong();
+                // Once the list has its height back.
+                slint::Timer::single_shot(Duration::from_millis(16), move || ui.invoke_chat_restore_scroll());
+                std::mem::take(&mut self.chat_draft)
+            }
+        };
+        self.set_input_length(&draft);
+        let cursor = draft.len() as i32;
+        self.ui.invoke_replace_chat_input(draft.into(), cursor);
+    }
+
+    /// "Create thread" and "Open thread", and a click on the line under a
+    /// message. A new one is only this client's until something is said in it.
+    fn open_thread(&mut self, root: &str) {
+        self.drop_old_threads();
+        if self.thread_index(root).is_none() {
+            let Some(row) = self.messages.iter().find(|row| row.mid == root && row.can_thread) else { return };
+            if !self.room.as_deref().is_some_and(|room| net::same_room(room, &row.room)) {
+                self.push_alert(tr!("That message is from another group.",
+                    "Это сообщение из другой группы.",
+                    "Це повідомлення з іншої групи.",
+                    "Ta poruka je iz druge grupe."));
+                return;
+            }
+            self.new_thread(root, threads::title(&format!("{}: {}", row.author, row.text)));
+        }
+        self.show_view(Some(root.to_string()));
+        self.ui.invoke_focus_chat_input();
+    }
+
+    /// A thread in the current group with nothing said in it yet. Gives its
+    /// place in the list.
+    fn new_thread(&mut self, root: &str, title: String) -> usize {
+        while self.threads.len() >= threads::MAX_THREADS {
+            let open = self.open_thread.clone();
+            let oldest = self
+                .threads
+                .iter()
+                .filter(|thread| Some(&thread.root) != open.as_ref())
+                .min_by_key(|thread| thread.started)
+                .map(|thread| thread.root.clone());
+            let Some(oldest) = oldest else { break };
+            self.drop_thread(&oldest);
+        }
+        let rows = Rc::new(VecModel::default());
+        // The message itself comes first, where this client has it.
+        if let Some(mut row) = self.messages.iter().find(|row| row.mid == root) {
+            row.can_thread = false;
+            row.thread = "".into();
+            rows.push(row);
+        }
+        self.threads.push(Thread {
+            root: root.into(),
+            room: self.room.clone().unwrap_or_default(),
+            title,
+            started: 0,
+            count: 0,
+            rows,
+            unread: false,
+            pinged: false,
+            draft: String::new(),
+        });
+        self.threads.len() - 1
+    }
+
+    /// Something was said in a thread by somebody else.
+    fn thread_heard(
+        &mut self,
+        tag: threads::Tag,
+        author: &str,
+        visual: net::PeerVisual,
+        line: &str,
+        author_id: &str,
+        mid: &str,
+    ) -> Ping {
+        self.drop_old_threads();
+        let Some(started) = threads::started_at(tag.started, now_millis()) else { return Ping::Nobody };
+        let Some((mut row, ping)) =
+            self.make_row(author, visual.nick_color, &visual.role, line, false, author_id, mid)
+        else {
+            return Ping::Nobody;
+        };
+        // The network task lets through no photo where there should be none,
+        // but it does not look inside a thread; nor does it fetch these.
+        let photo = PhotoRef::parse(&row.photo_line);
+        if photo.is_some() && !self.ui.get_photos_allowed() {
+            return Ping::Nobody;
+        }
+        let room = self.room.clone().unwrap_or_default();
+        let at = match self.thread_index(&tag.root) {
+            // The same message cannot have been said in two groups.
+            Some(at) if !net::same_room(&self.threads[at].room, &room) => return Ping::Nobody,
+            Some(at) => at,
+            None => self.new_thread(&tag.root, tag.title),
+        };
+        row.can_thread = false;
+        self.add_row(Some(at), row);
+        self.thread_grew(at, started, author, ping == Ping::Me);
+        if let Some(photo) = photo {
+            let _ = self.cmd_tx.send(NetCommand::FetchPhoto { photo });
+        }
+        ping
+    }
+
+    /// One more message in a thread, which may be what makes it one.
+    fn thread_grew(&mut self, at: usize, started: i64, author: &str, pings_me: bool) {
+        let open = self.open_thread_index() == Some(at);
+        let thread = &mut self.threads[at];
+        let is_new = thread.count == 0;
+        if is_new {
+            // By the first message heard, so that nobody can end it early.
+            thread.started = started;
+        }
+        thread.count += 1;
+        let first_ping = pings_me && !open && !thread.pinged;
+        thread.unread |= !open;
+        thread.pinged |= pings_me && !open;
+        let (root, title) = (thread.root.clone(), thread.title.clone());
+
+        let has_root = self.messages.iter().any(|row| row.mid == root.as_str());
+        let has_way_in = has_root || self.messages.iter().any(|row| row.thread == root.as_str());
+        if first_ping {
+            self.point_at_thread(at, true, tr!("{author} mentioned you in the thread \"{title}\"",
+                "{author} упоминает вас в ветке «{title}»",
+                "{author} згадує вас у гілці «{title}»",
+                "{author} vas pominje u niti „{title}”"));
+        } else if is_new && has_root {
+            self.point_at_thread(at, false, tr!("{author} started the thread \"{title}\"",
+                "{author} начинает ветку «{title}»",
+                "{author} починає гілку «{title}»",
+                "{author} započinje nit „{title}”"));
+        } else if !has_way_in {
+            // Begun before this client came, or cleared away since.
+            self.point_at_thread(at, false, tr!("Thread \"{title}\"", "Ветка «{title}»", "Гілка «{title}»", "Nit „{title}”"));
+        }
+        self.show_thread_state(at);
+        if !self.thread_timer.running() {
+            self.thread_timer.start(slint::TimerMode::Repeated, THREAD_TICK, || with_state(AppState::tick_threads));
+        }
+    }
+
+    /// A line in the group's chat that leads to a thread: the message it hangs
+    /// on may be far up, or not here at all.
+    fn point_at_thread(&mut self, at: usize, pings_me: bool, text: String) {
+        let system = tr!("System", "Система", "Система", "Sistem");
+        let Some((mut row, _)) = self.make_row(&system, SYSTEM_COLOR, "", &text, true, "", "") else { return };
+        row.thread = self.threads[at].root.clone().into();
+        row.mentions_me = pings_me;
+        self.log(LogKind::Info, &text);
+        self.add_row(None, row);
+    }
+
+    /// Writes what there is to say about a thread under the messages that lead
+    /// to it, and above it if it is open.
+    fn show_thread_state(&self, at: usize) {
+        let thread = &self.threads[at];
+        let now = now_millis();
+        if self.open_thread.as_deref() == Some(&thread.root) {
+            self.ui.set_thread_info(if thread.count > 0 {
+                threads::time_left(thread.started, now).into()
+            } else {
+                tr!("New thread, lasts 5 h", "Новая ветка, на 5 ч", "Нова гілка, на 5 год", "Nova nit, traje 5 h").into()
+            });
+        }
+        if thread.count == 0 {
+            return;
+        }
+        let label = threads::label(thread.count, thread.started, now);
+        for (index, row) in self.messages.iter().enumerate() {
+            let leads = row.thread == thread.root.as_str() || row.mid == thread.root.as_str();
+            let same = row.thread == thread.root.as_str()
+                && row.thread_label == label.as_str()
+                && (row.thread_unread, row.thread_pinged) == (thread.unread, thread.pinged);
+            if leads && !same {
+                self.messages.set_row_data(index, MessageRow {
+                    thread: thread.root.clone().into(),
+                    thread_label: label.clone().into(),
+                    thread_unread: thread.unread,
+                    thread_pinged: thread.pinged,
+                    ..row
+                });
+            }
+        }
+    }
+
+    /// Takes away everything in the group's chat that leads to a thread.
+    fn detach_thread(&self, root: &str) {
+        for index in (0..self.messages.row_count()).rev() {
+            let Some(row) = self.messages.row_data(index).filter(|row| row.thread == root) else { continue };
+            if row.is_system {
+                self.messages.remove(index);
+            } else {
+                self.messages.set_row_data(index, MessageRow { thread: "".into(), ..row });
+            }
+        }
+    }
+
+    /// Forgets a thread, closing it if it is open.
+    fn drop_thread(&mut self, root: &str) {
+        if self.open_thread.as_deref() == Some(root) {
+            self.show_view(None);
+        }
+        self.detach_thread(root);
+        self.threads.retain(|thread| thread.root != root);
+    }
+
+    /// Drops the threads whose time is up.
+    fn drop_old_threads(&mut self) {
+        let now = now_millis();
+        let over: Vec<String> = self
+            .threads
+            .iter()
+            .filter(|thread| thread.count > 0 && threads::is_over(thread.started, now))
+            .map(|thread| thread.root.clone())
+            .collect();
+        for root in over {
+            let open = self.open_thread.as_deref() == Some(&root);
+            self.drop_thread(&root);
+            if open {
+                self.push_system(tr!("The thread was deleted: its 5 hours are up.",
+                    "Ветка удалена: прошло 5 часов.",
+                    "Гілку видалено: минуло 5 годин.",
+                    "Nit je obrisana: prošlo je 5 sati."));
+            }
+        }
+    }
+
+    /// The same, and brings the time the others have left up to date.
+    fn tick_threads(&mut self) {
+        self.drop_old_threads();
+        for at in 0..self.threads.len() {
+            self.show_thread_state(at);
+        }
+        if self.threads.iter().all(|thread| thread.count == 0) {
+            self.thread_timer.stop();
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Wallpaper (see src/wallpaper.rs)
+    // ---------------------------------------------------------------
+
+    fn choose_wallpaper(&mut self) {
+        if self.ui.get_wallpaper_busy() {
+            return;
+        }
+        self.ui.set_wallpaper_busy(true);
+        self.ui.set_wallpaper_status("".into());
+        let title = tr!("Choose a wallpaper", "Выберите обои", "Виберіть шпалери", "Izaberite pozadinu");
+        in_background(
+            move || pick_picture(title).map(|path| wallpaper::choose(&path)),
+            |state, chosen| {
+                state.ui.set_wallpaper_busy(false);
+                match chosen {
+                    // Closed without choosing anything.
+                    None => {}
+                    Some(Ok(pixels)) => state.show_wallpaper(Some(pixels)),
+                    Some(Err(err)) => state.ui.set_wallpaper_status(tr!("Could not set the wallpaper: {err:#}",
+                        "Не удалось поставить обои: {err:#}",
+                        "Не вдалося встановити шпалери: {err:#}",
+                        "Pozadinu nije moguće postaviti: {err:#}").into()),
+                }
+            },
+        );
+    }
+
+    fn remove_wallpaper(&mut self) {
+        self.ui.set_wallpaper_status("".into());
+        match wallpaper::remove() {
+            Ok(()) => self.show_wallpaper(None),
+            Err(err) => self.ui.set_wallpaper_status(tr!("Could not remove the wallpaper: {err}",
+                "Не удалось убрать обои: {err}",
+                "Не вдалося прибрати шпалери: {err}",
+                "Pozadinu nije moguće ukloniti: {err}").into()),
+        }
+    }
+
+    fn show_wallpaper(&self, pixels: Option<picture::Pixels>) {
+        self.ui.set_has_wallpaper(pixels.is_some());
+        self.ui.set_wallpaper(pixels.map(slint::Image::from_rgba8).unwrap_or_default());
     }
 
     /// The reason the message box is refusing, while an admin's timeout is
@@ -2376,7 +2846,7 @@ impl AppState {
         if let Some(until) = self.timeout_until {
             if now < until {
                 let remaining = (until - now).as_secs() + 1;
-                self.push_system(tr!("You're sending messages too fast. Timeout: {remaining}s.",
+                self.push_here(SYSTEM_COLOR, &tr!("You're sending messages too fast. Timeout: {remaining}s.",
                     "Вы пишете слишком быстро. Подождите {remaining} с.",
                     "Ви пишете надто швидко. Зачекайте {remaining} с.",
                     "Pišete prebrzo. Sačekajte {remaining} s."));
@@ -2392,7 +2862,7 @@ impl AppState {
         if self.recent_sends.len() > RATE_LIMIT_MAX_MESSAGES {
             self.recent_sends.clear();
             self.timeout_until = Some(now + RATE_LIMIT_TIMEOUT);
-            self.push_system(tr!(
+            self.push_here(SYSTEM_COLOR, &tr!(
                 "You're sending messages too fast. Timeout: {}s.",
                     "Вы пишете слишком быстро. Подождите {} с.",
                     "Ви пишете надто швидко. Зачекайте {} с.",
@@ -2417,7 +2887,16 @@ impl AppState {
         }
 
         if raw == "!/clear" {
-            self.messages.set_vec(Vec::new());
+            match self.open_thread_index() {
+                // The message it hangs on stays, or the thread reads as
+                // hanging on nothing.
+                Some(at) => {
+                    let thread = &self.threads[at];
+                    let root: Vec<_> = thread.rows.iter().filter(|row| row.mid == thread.root.as_str()).collect();
+                    thread.rows.set_vec(root);
+                }
+                None => self.messages.set_vec(Vec::new()),
+            }
             self.clear_message_input();
             self.clear_reply();
             // The notice is the reason the box below is closed, so it has to
@@ -2453,7 +2932,7 @@ impl AppState {
         // along, and the text stays in the box to be shortened.
         let typed = raw.chars().count();
         if typed > net::MAX_MESSAGE_CHARS {
-            self.push_system(tr!(
+            self.push_here(SYSTEM_COLOR, &tr!(
                 "Message is too long ({typed} of {} characters). Nothing was sent.",
                     "Сообщение слишком длинное ({typed} из {} символов). Оно не отправлено.",
                     "Повідомлення задовге ({typed} з {} символів). Його не надіслано.",
@@ -2480,7 +2959,13 @@ impl AppState {
         // the sender is byte-for-byte the one everyone else receives.
         let text = net::sanitize_line(&text, net::MAX_TEXT_CHARS);
 
-        let sent = self.send_line(text);
+        // The thread's time may have run out since it was last looked at.
+        let in_thread = self.open_thread.is_some();
+        self.drop_old_threads();
+        if in_thread && self.open_thread.is_none() {
+            return;
+        }
+        let sent = self.send_line(text, in_thread);
         // The box is emptied either way: a line refused by the flood limit
         // is not one to leave half-sent in it. The two things that keep
         // their text - no group, and an administrator's timeout - were
@@ -2499,7 +2984,10 @@ impl AppState {
     /// held to the same group, timeout and flood checks, and both appear
     /// to the sender exactly as they will to everyone else. Says whether
     /// the line went out.
-    fn send_line(&mut self, text: String) -> bool {
+    ///
+    /// `in_thread` puts it in the thread that is open rather than in the
+    /// group's chat.
+    fn send_line(&mut self, text: String, in_thread: bool) -> bool {
         if self.room.is_none() {
             self.push_alert(no_group_notice());
             return false;
@@ -2510,6 +2998,20 @@ impl AppState {
         }
         let text = net::sanitize_line(&text, net::MAX_TEXT_CHARS);
         if text.is_empty() {
+            return false;
+        }
+        let thread = match self.open_thread_index() {
+            Some(at) if in_thread => Some(at),
+            None if in_thread => return false,
+            _ => None,
+        };
+        if let Some(at) = thread
+            && !self.room.as_deref().is_some_and(|room| net::same_room(room, &self.threads[at].room))
+        {
+            self.push_alert(tr!("This thread is in another group.",
+                "Эта ветка из другой группы.",
+                "Ця гілка з іншої групи.",
+                "Ova nit je iz druge grupe."));
             return false;
         }
         if !self.register_send_and_check_rate_limit() {
@@ -2524,10 +3026,31 @@ impl AppState {
         let mid = net::new_message_id();
         let author_id = self.ui.get_peer_id().to_string();
         let role = self.own_role.clone();
-        self.push_row(&author, nick_color, &role, &text, false, &author_id, &mid);
         // Whatever the user was reading, their own line is what they want to
         // see now.
-        self.ui.invoke_chat_pin_bottom();
+        if in_thread == self.open_thread.is_some() {
+            self.ui.invoke_chat_pin_bottom();
+        }
+        let text = match thread {
+            None => {
+                self.push_row(&author, nick_color, &role, &text, false, &author_id, &mid);
+                text
+            }
+            Some(at) => {
+                if let Some((mut row, _)) = self.make_row(&author, nick_color, &role, &text, false, &author_id, &mid) {
+                    row.can_thread = false;
+                    self.add_row(Some(at), row);
+                }
+                self.thread_grew(at, now_millis(), &author, false);
+                let thread = &self.threads[at];
+                let tag = threads::Tag {
+                    root: thread.root.clone(),
+                    started: thread.started,
+                    title: thread.title.clone(),
+                };
+                tag.encode(&text)
+            }
+        };
 
         let _ = self.cmd_tx.send(NetCommand::SendMessage {
             profile: self.profile(),
@@ -2629,6 +3152,15 @@ fn in_background<T: Send + 'static>(
             }
         });
     });
+}
+
+/// Asks for a picture, which blocks until the dialog is answered.
+fn pick_picture(title: String) -> Option<PathBuf> {
+    let filter = tr!("Pictures", "Картинки", "Картинки", "Slike");
+    // Upper case too: the filter is matched exactly on Linux.
+    let extensions: Vec<String> =
+        picture::EXTENSIONS.iter().flat_map(|ext| [ext.to_string(), ext.to_uppercase()]).collect();
+    rfd::FileDialog::new().set_title(title).add_filter(filter, &extensions).pick_file()
 }
 
 /// Runs `then` on the app state, from a timer.
@@ -2876,6 +3408,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_nick_color(u32_to_color(cfg.nick_color));
     ui.set_overlay_opacity(cfg.overlay_opacity);
     ui.set_overlay_bg(u32_to_color(cfg.overlay_bg));
+    ui.set_wallpaper_visibility(cfg.wallpaper_visibility.clamp(0.0, 1.0));
     ui.set_message_text_size(cfg.message_text_size);
     ui.set_hide_timestamps(cfg.hide_timestamps);
     ui.set_always_on_top_setting(cfg.always_on_top);
@@ -3044,6 +3577,10 @@ fn main() -> Result<(), slint::PlatformError> {
     let state = Rc::new(RefCell::new(AppState {
         ui: ui.clone_strong(),
         messages,
+        threads: Vec::new(),
+        open_thread: None,
+        chat_draft: String::new(),
+        thread_timer: slint::Timer::default(),
         peers_model,
         groups_model,
         bookmarks_model,
@@ -3092,6 +3629,7 @@ fn main() -> Result<(), slint::PlatformError> {
     state.borrow().show_language();
     state.borrow().show_news();
     state.borrow_mut().refresh_sounds();
+    in_background(wallpaper::load, |state, pixels| state.show_wallpaper(pixels));
 
     state.borrow_mut().push_system(tr!("Starting Internet P2P (iroh + relay)...", "Запускаем P2P-сеть (iroh + relay)...", "Запускаємо P2P-мережу (iroh + relay)...", "Pokrećemo P2P mrežu (iroh + relay)..."));
     // Says which of the two builds this is, since the difference is
@@ -3473,6 +4011,33 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let state = state.clone();
         ui.on_viewer_closed(move || state.borrow_mut().close_viewer());
+    }
+    // --- threads ---
+    //
+    // A moment later rather than at once: both change the list the click came
+    // from.
+    ui.on_open_thread(move |root| {
+        slint::Timer::single_shot(Duration::ZERO, move || with_state(|state| state.open_thread(&root)));
+    });
+    ui.on_close_thread(move || {
+        slint::Timer::single_shot(Duration::ZERO, || with_state(|state| state.show_view(None)));
+    });
+    // --- wallpaper ---
+    {
+        let state = state.clone();
+        ui.on_wallpaper_choose(move || state.borrow_mut().choose_wallpaper());
+    }
+    {
+        let state = state.clone();
+        ui.on_wallpaper_remove(move || state.borrow_mut().remove_wallpaper());
+    }
+    {
+        let state = state.clone();
+        ui.on_wallpaper_visibility_changed(move |v| {
+            let state = state.borrow();
+            state.ui.set_wallpaper_visibility(v);
+            state.save_config();
+        });
     }
     // --- registering CSAP ---
     {

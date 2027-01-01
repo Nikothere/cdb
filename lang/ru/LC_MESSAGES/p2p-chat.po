@@ -401,3 +401,30 @@ msgstr "Свой цвет..."
 
 msgid "Choose"
 msgstr "Выбрать"
+
+msgid "Create thread"
+msgstr "Создать ветку"
+
+msgid "Open thread"
+msgstr "Открыть ветку"
+
+msgid "Back to the chat"
+msgstr "Назад в чат"
+
+msgid "Thread: {}"
+msgstr "Ветка: {}"
+
+msgid "Write in the thread"
+msgstr "Напишите в ветку"
+
+msgid "Wallpaper:"
+msgstr "Обои:"
+
+msgid "Choose a picture..."
+msgstr "Выбрать картинку..."
+
+msgid "Remove"
+msgstr "Убрать"
+
+msgid "Wallpaper brightness:"
+msgstr "Яркость обоев:"

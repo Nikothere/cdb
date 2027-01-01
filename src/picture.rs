@@ -17,6 +17,9 @@ pub const EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 const SEND_SIDE: u32 = 1600;
 /// What a sent photo should fit in; the quality goes down until it does.
 const SEND_BYTES: usize = 900 * 1024;
+/// Longest side of the wallpaper as it is kept.
+#[cfg(not(target_os = "android"))]
+const WALLPAPER_SIDE: u32 = 1920;
 /// Largest file read from disk or the clipboard.
 const MAX_FILE_BYTES: u64 = 60 * 1024 * 1024;
 
@@ -51,13 +54,16 @@ pub fn read_file(path: &std::path::Path) -> Result<Vec<u8>> {
 
 /// A picture the user picked, ready to be sent.
 pub fn prepare_file(bytes: &[u8]) -> Result<Prepared> {
-    let image = read(bytes, 20_000).context(tr!(
-        "this is not a picture that can be sent",
+    prepare(read_picked(bytes)?)
+}
+
+fn read_picked(bytes: &[u8]) -> Result<DynamicImage> {
+    read(bytes, 20_000).context(tr!(
+        "this is not a picture that can be used",
         "не удалось открыть картинку",
         "не вдалося відкрити картинку",
         "ovu sliku nije moguće otvoriti"
-    ))?;
-    prepare(image)
+    ))
 }
 
 /// The same for raw pixels, which is what a clipboard holds.
@@ -100,7 +106,7 @@ fn on_white(image: DynamicImage) -> RgbImage {
     DynamicImage::ImageRgba8(flat).into_rgb8()
 }
 
-type Pixels = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
+pub type Pixels = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
 
 /// A photo that arrived, as pixels. `None` if it is not one after all.
 pub fn decode(bytes: &[u8]) -> Option<Pixels> {
@@ -112,6 +118,28 @@ pub fn thumbnail(bytes: &[u8], side: u32) -> Option<Pixels> {
     let image = read(bytes, MAX_PHOTO_SIDE).ok()?;
     let large = image.width().max(image.height()) > side;
     Some(pixels(if large { image.resize(side, side, imageops::FilterType::Triangle) } else { image }))
+}
+
+/// A picture picked as the wallpaper: the file to keep, and its pixels.
+#[cfg(not(target_os = "android"))]
+pub fn prepare_wallpaper(bytes: &[u8]) -> Result<(Vec<u8>, Pixels)> {
+    let mut image = read_picked(bytes)?;
+    if image.width().max(image.height()) > WALLPAPER_SIDE {
+        image = image.resize(WALLPAPER_SIDE, WALLPAPER_SIDE, imageops::FilterType::Lanczos3);
+    }
+    let mut kept = Cursor::new(Vec::new());
+    if image.color().has_alpha() {
+        // What is see-through shows the background colour.
+        DynamicImage::ImageRgba8(image.to_rgba8()).write_to(&mut kept, image::ImageFormat::Png)?;
+    } else {
+        JpegEncoder::new_with_quality(&mut kept, 92).encode_image(&image.to_rgb8())?;
+    }
+    Ok((kept.into_inner(), pixels(image)))
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn decode_wallpaper(bytes: &[u8]) -> Option<Pixels> {
+    Some(pixels(read(bytes, WALLPAPER_SIDE).ok()?))
 }
 
 fn pixels(image: DynamicImage) -> Pixels {
@@ -162,6 +190,18 @@ mod tests {
         let has = |bytes: &[u8]| bytes.windows(4).any(|w| w == b"GPS " || w == b"Exif");
         assert!(has(&jpeg));
         assert!(!has(&prepare_file(&jpeg).unwrap().bytes));
+    }
+
+    #[test]
+    fn a_wallpaper_is_shrunk_and_reads_back() {
+        for alpha in [255, 120] {
+            let (kept, shown) = prepare_wallpaper(&png(RgbaImage::from_pixel(3840, 2160, image::Rgba([40, 90, 200, alpha])))).unwrap();
+            let back = decode_wallpaper(&kept).expect("reads back");
+            assert_eq!((back.width(), back.height()), (1920, 1080));
+            assert_eq!((shown.width(), shown.height()), (1920, 1080));
+            assert_eq!(back.as_slice()[0].a, alpha);
+        }
+        assert!(prepare_wallpaper(b"#!/bin/sh").is_err());
     }
 
     #[test]

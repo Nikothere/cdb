@@ -43,6 +43,17 @@ export component SettingsTab inherits ScrollView {
     callback hotkey-captured(text: string, ctrl: bool, alt: bool, shift: bool, meta: bool) -> bool;
     callback hotkey-cleared();
 
+    // --- Wallpaper (see src/wallpaper.rs) ---
+    in property <bool> has-wallpaper;
+    // 0 to 1.
+    in property <float> wallpaper-visibility;
+    // The file dialog is up, or the picture is being read.
+    in property <bool> wallpaper-busy;
+    in property <string> wallpaper-status;
+    callback wallpaper-choose();
+    callback wallpaper-remove();
+    callback wallpaper-visibility-changed(v: float);
+
     // --- Language and ping sounds (see src/i18n.rs and src/sound.rs) ---
     in property <string> language;
     in property <bool> sound-enabled;
@@ -171,6 +182,39 @@ export component SettingsTab inherits ScrollView {
         }
         Text { text: @tr("Background color:"); color: Palette.foreground; }
         ColorSwatchPicker { selected: root.bg-color; picked(c) => { root.bg-color-picked(c); } custom => { root.bg-color-custom(); } }
+
+        HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            alignment: start;
+            Text { text: @tr("Wallpaper:"); color: Palette.foreground; vertical-alignment: center; }
+            Button {
+                text: root.wallpaper-busy ? @tr("Choosing a file...") : @tr("Choose a picture...");
+                enabled: !root.wallpaper-busy;
+                clicked => { root.wallpaper-choose(); }
+            }
+            if root.has-wallpaper: Button {
+                text: @tr("Remove");
+                enabled: !root.wallpaper-busy;
+                clicked => { root.wallpaper-remove(); }
+            }
+        }
+        if root.has-wallpaper: HorizontalLayout {
+            spacing: Metrics.gap-sm;
+            Text { text: @tr("Wallpaper brightness:"); color: Palette.foreground; vertical-alignment: center; }
+            Slider {
+                horizontal-stretch: 1;
+                minimum: 10;
+                maximum: 100;
+                value: root.wallpaper-visibility * 100;
+                changed(v) => { root.wallpaper-visibility-changed(v / 100); }
+            }
+        }
+        if root.wallpaper-status != "": Text {
+            text: root.wallpaper-status;
+            font-size: 10.5px;
+            color: AppPalette.danger;
+            wrap: word-wrap;
+        }
 
         HorizontalLayout {
             spacing: Metrics.gap-sm;

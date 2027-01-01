@@ -110,14 +110,17 @@ pub fn encode_reply(quote_author: &str, quote_text: &str, body: &str) -> String 
     // move the split and pass its own text off as the reply's.
     let author = strip_markers(quote_author.trim());
     let text = strip_markers(quote_text.trim());
-    let quote = format!("{author}: {text}");
-    let quote = if quote.chars().count() > MAX_QUOTE_CHARS {
-        let kept: String = quote.chars().take(MAX_QUOTE_CHARS - 1).collect();
-        format!("{kept}…")
-    } else {
-        quote
-    };
+    let quote = shorten(&format!("{author}: {text}"), MAX_QUOTE_CHARS);
     format!("{REPLY_OPEN}{quote}{REPLY_CLOSE}{body}")
+}
+
+/// `text`, or its beginning with an ellipsis if it is over `max` characters.
+pub fn shorten(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(max - 1).collect();
+    format!("{kept}…")
 }
 
 /// How much of a chat line its author actually typed, in characters.

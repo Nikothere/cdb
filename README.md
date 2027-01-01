@@ -100,6 +100,28 @@ itself is fetched over a direct connection from its author, or from anybody else
 in the group who has it (`src/photos.rs`), and is kept in memory only. A client
 before 2.0 shows that line as text.
 
+## Threads
+
+Right-click a message and **Create thread** to talk about it apart from the
+chat. A line under the message says how much was said there and how long the
+thread has left; a click opens it in place of the chat, and **‹ Chat** or Escape
+goes back. Replies, mentions and photos work there as they do in the chat.
+
+A thread is deleted five hours after its first message. Nobody keeps it for the
+others: each client gathers what it hears, in memory only, and deletes it by its
+own clock, so somebody who joins later sees only what is said from then on. A
+message an administrator deletes takes its thread with it.
+
+What is said in a thread travels as a chat line with a tag in front,
+`[th]<message id> <start> <title>[/th]` (`src/threads.rs`), so the protocol is
+the same. A client before 2.2 shows those lines in the chat, tag and all.
+
+## Wallpaper
+
+**Settings → Appearance → Wallpaper** puts a picture behind the window, with a
+slider for how bright it is. A copy, at most 1920 pixels a side, is kept as
+`wallpaper` beside the config, so the original can go. Nobody else sees it.
+
 ## Hidden nickname
 
 The first thing in Settings. While somebody points at the nickname in the chat,
@@ -114,7 +136,7 @@ Text in the `.slint` files goes through `@tr` and
 `lang/<code>/LC_MESSAGES/p2p-chat.po` (a test fails if a line is missing there);
 text written by Rust goes through `tr!` in `src/i18n.rs`, every version side by
 side. It is only what this client shows: nothing translated goes on the wire,
-so the languages, and versions 1.6 to 2.1, talk to each other as before.
+so the languages, and versions 1.6 to 2.2, talk to each other as before.
 
 ## What's new
 
